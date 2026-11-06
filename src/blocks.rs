@@ -78,7 +78,7 @@ impl Blocks {
         match self.core.get(*seq).await? {
             Some(core_block) => {
                 let node = NodeSchema::decode(&core_block[..])?;
-                Ok(Some(BlockEntry::new(node, blocks)?))
+                Ok(Some(BlockEntry::new(node, &blocks)?))
             }
             None => Ok(None),
         }
@@ -174,7 +174,7 @@ async fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
 }
 
 /// Deserialize bytes from a Hypercore block into [`Node`]s.
-fn make_node_vec<B: Buf>(buf: B, blocks: Arc<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
+fn make_node_vec<B: Buf>(buf: B, blocks: &Arc<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
     Ok(YoloIndex::decode(buf)?
         .levels
         .iter()
@@ -201,7 +201,7 @@ pub(crate) struct BlockEntry {
 }
 
 impl BlockEntry {
-    fn new(entry: NodeSchema, blocks: Arc<Blocks>) -> Result<Self, HyperbeeError> {
+    fn new(entry: NodeSchema, blocks: &Arc<Blocks>) -> Result<Self, HyperbeeError> {
         Ok(BlockEntry {
             nodes: make_node_vec(&entry.index[..], blocks)?,
             key: entry.key,
