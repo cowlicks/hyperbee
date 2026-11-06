@@ -26,8 +26,8 @@ pub enum LimitValue {
     Finite(Vec<u8>),
     Infinite(InfiniteKeys),
 }
-use InfiniteKeys::*;
-use LimitValue::*;
+use InfiniteKeys::{Negative, Positive};
+use LimitValue::{Finite, Infinite};
 
 impl From<usize> for LimitValue {
     fn from(value: usize) -> Self {

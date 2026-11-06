@@ -1,5 +1,16 @@
 //! Rust version of [hyperbee](https://github.com/holepunchto/hyperbee)
 //! A [B-tree](https://en.wikipedia.org/wiki/B-tree) built on top of [Hypercore](https://docs.pears.com/building-blocks/hypercore).
+#![warn(
+    //unreachable_pub, // TODO
+    missing_debug_implementations,
+    //missing_docs, // TODO
+    redundant_lifetimes,
+    non_local_definitions,
+    clippy::needless_pass_by_value,
+    clippy::needless_pass_by_ref_mut,
+    clippy::enum_glob_use,
+    clippy::unused_async,
+)]
 
 // TODO explain whyt Hyperebee is separate from Tree
 // it is the interface for using a hb directly
