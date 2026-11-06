@@ -27,6 +27,10 @@ pub struct Hyperbee {
 }
 
 impl Hyperbee {
+    /// Get the underlying [`Hypercore`]
+    pub fn core(&self) -> &Hypercore {
+        self.tree.core()
+    }
     /// add replication stream
     pub async fn add_stream(
         &self,

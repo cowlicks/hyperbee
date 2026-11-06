@@ -36,6 +36,11 @@ impl Tree {
         self.blocks.add_stream(stream).await
     }
 
+    /// Get the underlying [`Hypercore`]
+    pub fn core(&self) -> &Hypercore {
+        self.blocks.core()
+    }
+
     /// The number of blocks in the hypercore.
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block

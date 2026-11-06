@@ -32,6 +32,11 @@ impl BlocksBuilder {
 }
 
 impl Blocks {
+    /// Get the underlying [`Hypercore`]
+    pub fn core(&self) -> &Hypercore {
+        &self.core
+    }
+
     pub async fn add_stream(
         &self,
         stream: impl CipherTrait + 'static,
