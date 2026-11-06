@@ -32,19 +32,16 @@ impl Hyperbee {
         self.tree.core()
     }
     /// add replication stream
-    pub async fn add_stream(
-        &self,
-        stream: impl CipherTrait + 'static,
-    ) -> Result<(), HyperbeeError> {
-        self.tree.add_stream(stream).await
+    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
+        self.tree.add_stream(stream)
     }
 
     /// The number of blocks in the hypercore.
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
-    pub async fn version(&self) -> u64 {
-        self.tree.version().await
+    pub fn version(&self) -> u64 {
+        self.tree.version()
     }
 
     /// Create the header for the Hyperbee. This must be done before writing anything else to the

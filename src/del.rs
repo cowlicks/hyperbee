@@ -435,7 +435,7 @@ impl Tree {
         }
         // NB: js hyperbee stores the "key" the deleted "key" in the created BlockEntry. So we are
         // doing that too
-        let mut changes: Changes = Changes::new(self.version().await, key, None);
+        let mut changes: Changes = Changes::new(self.version(), key, None);
 
         let (cur_node, cur_index) = path
             .pop()

@@ -29,11 +29,8 @@ pub struct Tree {
 
 impl Tree {
     /// add replication stream
-    pub async fn add_stream(
-        &self,
-        stream: impl CipherTrait + 'static,
-    ) -> Result<(), HyperbeeError> {
-        self.blocks.add_stream(stream).await
+    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
+        self.blocks.add_stream(stream)
     }
 
     /// Get the underlying [`Hypercore`]
@@ -45,8 +42,8 @@ impl Tree {
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
-    pub async fn version(&self) -> u64 {
-        self.blocks.info().await.length
+    pub fn version(&self) -> u64 {
+        self.blocks.info().length
     }
     /// Gets the root of the tree.
     /// When `ensure_header == true` write the hyperbee header onto the hypercore if it does not exist.
@@ -54,7 +51,7 @@ impl Tree {
         &self,
         ensure_header: bool,
     ) -> Result<Option<Shared<Node>>, HyperbeeError> {
-        let version = self.version().await;
+        let version = self.version();
         if version <= 1 {
             if version == 0 && ensure_header {
                 self.ensure_header().await?;
@@ -120,7 +117,7 @@ impl Tree {
         &self,
         metadata: Option<Metadata>,
     ) -> Result<AppendOutcome, HyperbeeError> {
-        if self.blocks.info().await.length != 0 {
+        if self.blocks.info().length != 0 {
             return Err(HyperbeeError::HeaderAlreadyExists);
         }
         let header = Header {

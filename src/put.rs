@@ -80,7 +80,7 @@ impl Tree {
         // NB: do this before we call `version` because it can add the header block
         let maybe_root = self.get_root(true).await?;
 
-        let seq = self.version().await;
+        let seq = self.version();
         let mut changes: Changes = Changes::new(seq, key, value);
         let mut cur_key = KeyValue::new(seq);
         let mut children: Vec<Child> = vec![];
@@ -241,7 +241,7 @@ mod test {
         let (None, first_seq) = hb.put(b"a", None).await? else {
             panic!("should be None")
         };
-        assert_eq!(first_seq, hb.version().await - 1);
+        assert_eq!(first_seq, hb.version() - 1);
 
         let (Some(old_seq), _second_seq) = hb.put(b"a", None).await? else {
             panic!("should be Some")

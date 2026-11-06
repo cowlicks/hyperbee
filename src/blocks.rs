@@ -37,10 +37,7 @@ impl Blocks {
         &self.core
     }
 
-    pub async fn add_stream(
-        &self,
-        stream: impl CipherTrait + 'static,
-    ) -> Result<(), HyperbeeError> {
+    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
         tokio::spawn(self.core.replicate(stream));
         Ok(())
     }
@@ -87,7 +84,7 @@ impl Blocks {
         }
     }
 
-    pub async fn info(&self) -> hypercore::Info {
+    pub fn info(&self) -> hypercore::Info {
         self.core.info()
     }
 

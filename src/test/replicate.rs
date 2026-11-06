@@ -71,8 +71,8 @@ async fn hello_world() -> Result<(), Box<dyn std::error::Error>> {
     let (a_to_b, b_to_a) = create_connected_streams();
     let writer_bee = Hyperbee::from_hypercore(writer_core)?;
     let reader_bee = Hyperbee::from_hypercore(reader_core)?;
-    writer_bee.add_stream(a_to_b).await?;
-    reader_bee.add_stream(b_to_a).await?;
+    writer_bee.add_stream(a_to_b)?;
+    reader_bee.add_stream(b_to_a)?;
 
     writer_bee.put(b"hello", Some(b"world")).await?;
     assert_gets!(reader_bee, b"hello", b"world");
