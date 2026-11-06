@@ -1,5 +1,7 @@
 //! Implementation of [`Prefixed`] a "sub" [`Hyperbee`](crate::Hyperbee) used for grouping data.
 
+use std::sync::Arc;
+
 use derive_builder::Builder;
 use futures_lite::{Stream, StreamExt};
 
@@ -10,7 +12,7 @@ use crate::{
         LimitValue::{Finite, Infinite},
         TraverseConfig,
     },
-    KeyValueData, Shared, Tree,
+    KeyValueData, Tree,
 };
 
 pub static DEFAULT_PREFIXED_SEPERATOR: &[u8; 1] = b"\0";
@@ -42,7 +44,7 @@ impl Default for PrefixedConfig {
 pub struct Prefixed {
     /// All keys inserted with [`Prefixed::put`] are prefixed with this value
     pub prefix: Vec<u8>,
-    tree: Shared<Tree>,
+    tree: Arc<Tree>,
     conf: PrefixedConfig,
 }
 
@@ -55,7 +57,7 @@ macro_rules! with_key_prefix {
     };
 }
 impl Prefixed {
-    pub(crate) fn new(prefix: &[u8], tree: Shared<Tree>, conf: PrefixedConfig) -> Self {
+    pub(crate) fn new(prefix: &[u8], tree: Arc<Tree>, conf: PrefixedConfig) -> Self {
         Self {
             prefix: prefix.to_vec(),
             tree,
@@ -68,7 +70,7 @@ impl Prefixed {
     /// When `Hyperbee.get_root` fails
     pub async fn get(&self, key: &[u8]) -> Result<Option<(u64, Option<Vec<u8>>)>, HyperbeeError> {
         let prefixed_key: &[u8] = with_key_prefix!(self, key);
-        self.tree.read().await.get(prefixed_key).await
+        self.tree.get(prefixed_key).await
     }
 
     /// Insert the given key and value into the tree
@@ -81,7 +83,7 @@ impl Prefixed {
         value: Option<&[u8]>,
     ) -> Result<(Option<u64>, u64), HyperbeeError> {
         let prefixed_key: &[u8] = with_key_prefix!(self, key);
-        self.tree.read().await.put(prefixed_key, value).await
+        self.tree.put(prefixed_key, value).await
     }
 
     /// Like [`Prefixed::put`] but takes a `compare_and_swap` function.
@@ -96,8 +98,6 @@ impl Prefixed {
     ) -> Result<(Option<u64>, Option<u64>), HyperbeeError> {
         let prefixed_key: &[u8] = with_key_prefix!(self, key);
         self.tree
-            .read()
-            .await
             .put_compare_and_swap(prefixed_key, value, cas)
             .await
     }
@@ -106,7 +106,7 @@ impl Prefixed {
     /// Returns the `seq` from the key if it was deleted.
     pub async fn del(&self, key: &[u8]) -> Result<Option<u64>, HyperbeeError> {
         let prefixed_key: &[u8] = with_key_prefix!(self, key);
-        self.tree.read().await.del(prefixed_key).await
+        self.tree.del(prefixed_key).await
     }
 
     /// Like [`Prefixed::del`] but takes a `compare_and_swap` function.
@@ -120,11 +120,7 @@ impl Prefixed {
         cas: impl FnOnce(&KeyValueData) -> bool,
     ) -> Result<Option<(bool, u64)>, HyperbeeError> {
         let prefixed_key: &[u8] = with_key_prefix!(self, key);
-        self.tree
-            .read()
-            .await
-            .del_compare_and_swap(prefixed_key, cas)
-            .await
+        self.tree.del_compare_and_swap(prefixed_key, cas).await
     }
 
     /// Travese prefixed keys. If you provide [`TraverseConfig::min_value`] or
@@ -162,7 +158,7 @@ impl Prefixed {
             reversed: conf.reversed,
         };
 
-        let stream = self.tree.read().await.traverse(bounded_conf).await?;
+        let stream = self.tree.traverse(bounded_conf).await?;
         let len_drain = self.prefix.len() + self.conf.seperator.len();
         // strip `self.prefix + self.conf.seperator` from the beggining of the key
         Ok(stream.map(move |res| {

@@ -17,7 +17,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::RwLock;
 
 /// A key/value store built on [`hypercore::Hypercore`]. It uses an append only
 /// [B-Tree](https://en.wikipedia.org/wiki/B-tree) and is compatible with the [JavaScript Hyperbee
@@ -25,13 +24,16 @@ use tokio::sync::RwLock;
 #[derive(Debug, Builder)]
 #[builder(pattern = "owned", derive(Debug))]
 pub struct Tree {
-    pub blocks: Shared<Blocks>,
+    pub blocks: Arc<Blocks>,
 }
 
 impl Tree {
     /// add replication stream
-    pub async fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
-        self.blocks.read().await.add_stream(stream).await
+    pub async fn add_stream(
+        &self,
+        stream: impl CipherTrait + 'static,
+    ) -> Result<(), HyperbeeError> {
+        self.blocks.add_stream(stream).await
     }
 
     /// The number of blocks in the hypercore.
@@ -39,7 +41,7 @@ impl Tree {
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
     pub async fn version(&self) -> u64 {
-        self.blocks.read().await.info().await.length
+        self.blocks.info().await.length
     }
     /// Gets the root of the tree.
     /// When `ensure_header == true` write the hyperbee header onto the hypercore if it does not exist.
@@ -47,7 +49,6 @@ impl Tree {
         &self,
         ensure_header: bool,
     ) -> Result<Option<Shared<Node>>, HyperbeeError> {
-        let blocks = self.blocks.read().await;
         let version = self.version().await;
         if version <= 1 {
             if version == 0 && ensure_header {
@@ -55,7 +56,8 @@ impl Tree {
             }
             return Ok(None);
         }
-        let root = blocks
+        let root = self
+            .blocks
             .get(&(version - 1), self.blocks.clone())
             .await?
             .read()
@@ -113,7 +115,7 @@ impl Tree {
         &self,
         metadata: Option<Metadata>,
     ) -> Result<AppendOutcome, HyperbeeError> {
-        if self.blocks.read().await.info().await.length != 0 {
+        if self.blocks.info().await.length != 0 {
             return Err(HyperbeeError::HeaderAlreadyExists);
         }
         let header = Header {
@@ -124,7 +126,7 @@ impl Tree {
         header
             .encode(&mut buf)
             .map_err(HyperbeeError::HeaderEncodingError)?;
-        self.blocks.read().await.append(&buf).await
+        self.blocks.append(&buf).await
     }
 
     #[cfg(feature = "debug")]
@@ -144,13 +146,13 @@ impl Tree {
         &self,
         conf: TraverseConfig,
     ) -> Result<impl Stream<Item = KeyDataResult> + 'a, HyperbeeError> {
-        let stream: std::pin::Pin<Box<dyn Stream<Item = KeyDataResult> + 'a>> =
-            match self.get_root(false).await? {
-                Some(root) => {
-                    Box::pin(Traverse::new(root, conf).map(move |kv_and_node| kv_and_node.0))
-                }
-                None => Box::pin(futures_lite::stream::empty()),
-            };
+        let stream: std::pin::Pin<Box<dyn Stream<Item = KeyDataResult> + 'a>> = match self
+            .get_root(false)
+            .await?
+        {
+            Some(root) => Box::pin(Traverse::new(root, conf).map(move |kv_and_node| kv_and_node.0)),
+            None => Box::pin(futures_lite::stream::empty()),
+        };
         Ok(stream)
     }
 
@@ -177,9 +179,7 @@ impl Tree {
     }
 
     fn from_blocks(blocks: Blocks) -> Result<Self, HyperbeeError> {
-        Ok(TreeBuilder::default()
-            .blocks(Arc::new(RwLock::new(blocks)))
-            .build()?)
+        Ok(TreeBuilder::default().blocks(Arc::new(blocks)).build()?)
     }
 }
 

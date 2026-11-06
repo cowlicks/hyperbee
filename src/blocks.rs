@@ -32,7 +32,10 @@ impl BlocksBuilder {
 }
 
 impl Blocks {
-    pub async fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
+    pub async fn add_stream(
+        &self,
+        stream: impl CipherTrait + 'static,
+    ) -> Result<(), HyperbeeError> {
         tokio::spawn(self.core.replicate(stream));
         Ok(())
     }
@@ -45,7 +48,7 @@ impl Blocks {
     pub async fn get(
         &self,
         seq: &u64,
-        blocks: Shared<Self>,
+        blocks: Arc<Self>,
     ) -> Result<Shared<BlockEntry>, HyperbeeError> {
         if let Some(block) = self.get_from_cache(seq).await {
             trace!("from cache");
@@ -68,7 +71,7 @@ impl Blocks {
     async fn get_from_core(
         &self,
         seq: &u64,
-        blocks: Shared<Self>,
+        blocks: Arc<Self>,
     ) -> Result<Option<BlockEntry>, HyperbeeError> {
         match self.core.get(*seq).await? {
             Some(core_block) => {
@@ -169,7 +172,7 @@ async fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
 }
 
 /// Deserialize bytes from a Hypercore block into [`Node`]s.
-fn make_node_vec<B: Buf>(buf: B, blocks: Shared<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
+fn make_node_vec<B: Buf>(buf: B, blocks: Arc<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
     Ok(YoloIndex::decode(buf)?
         .levels
         .iter()
@@ -196,7 +199,7 @@ pub(crate) struct BlockEntry {
 }
 
 impl BlockEntry {
-    fn new(entry: NodeSchema, blocks: Shared<Blocks>) -> Result<Self, HyperbeeError> {
+    fn new(entry: NodeSchema, blocks: Arc<Blocks>) -> Result<Self, HyperbeeError> {
         Ok(BlockEntry {
             nodes: make_node_vec(&entry.index[..], blocks)?,
             key: entry.key,

@@ -142,11 +142,11 @@ impl Tree {
                     if !path.is_empty() {
                         trace!("inserted into some child");
                         propagate_changes_up_tree(&mut changes, path, child).await;
-                        let _ = self.blocks.read().await.add_changes(changes).await?;
+                        let _ = self.blocks.add_changes(changes).await?;
                         return Ok((matched, Some(seq)));
                     };
 
-                    let _ = self.blocks.read().await.add_changes(changes).await?;
+                    let _ = self.blocks.add_changes(changes).await?;
                     return Ok((matched, Some(seq)));
                 }
 
@@ -182,7 +182,7 @@ impl Tree {
         // create a new root
         // put chlidren in node_schema then put the below thing
         changes.add_node(new_root);
-        let _ = self.blocks.read().await.add_changes(changes).await?;
+        let _ = self.blocks.add_changes(changes).await?;
 
         Ok((matched, Some(seq)))
     }

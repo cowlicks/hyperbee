@@ -472,7 +472,7 @@ impl Tree {
             propagate_changes_up_tree(&mut changes, path, child_ref).await;
         };
 
-        self.blocks.read().await.add_changes(changes).await?;
+        self.blocks.add_changes(changes).await?;
         Ok(Some((true, seq)))
     }
 
