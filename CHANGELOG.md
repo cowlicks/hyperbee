@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bumped upstream dependencies.
 - Fixed broken python tests. FFI requires tokio now.
 - Work around some broken python & FFI tests
+- Reading a block that is not stored locally now waits for replication to deliver it, as in JS, instead of failing with `NoBlockAtSeqError`. Needs hypercore's unreleased `Hypercore::get_with_options` behaviour, patched in from a local checkout for now.
 
 ### Removed
 

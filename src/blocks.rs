@@ -42,9 +42,10 @@ impl Blocks {
         Ok(())
     }
 
-    /// Get a BlockEntry for the given `seq`
+    /// Get a BlockEntry for the given `seq`, waiting for the block if it is not stored locally
+    /// (hypercore's `get` waits for replication, like JS). On a reader with no peer that has the
+    /// block, this waits indefinitely.
     /// # Errors
-    /// when the provided `seq` is not in the Hypercore
     /// when the data in the Hypercore block cannot be decoded
     #[tracing::instrument(skip(self, blocks))]
     pub async fn get(
