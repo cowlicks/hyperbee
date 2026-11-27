@@ -125,7 +125,7 @@ impl Hyperbee {
     pub async fn traverse<'a>(
         &self,
         conf: TraverseConfig,
-    ) -> Result<impl Stream<Item = KeyDataResult> + 'a, HyperbeeError> {
+    ) -> Result<impl Stream<Item = KeyDataResult> + Send + 'a, HyperbeeError> {
         self.tree.traverse(conf).await
     }
 

@@ -147,8 +147,8 @@ impl Tree {
     pub async fn traverse<'a>(
         &self,
         conf: TraverseConfig,
-    ) -> Result<impl Stream<Item = KeyDataResult> + 'a, HyperbeeError> {
-        let stream: std::pin::Pin<Box<dyn Stream<Item = KeyDataResult> + 'a>> = match self
+    ) -> Result<impl Stream<Item = KeyDataResult> + Send + 'a, HyperbeeError> {
+        let stream: std::pin::Pin<Box<dyn Stream<Item = KeyDataResult> + Send + 'a>> = match self
             .get_root(false)
             .await?
         {

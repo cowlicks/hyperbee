@@ -13,7 +13,7 @@ use tokio_stream::Stream;
 
 use crate::{get_index_of_key, keys::InfiniteKeys, HyperbeeError, KeyValueData, SharedNode};
 
-type PinnedFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+type PinnedFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Value yielded from the [`Stream`] created by traverse methods
 pub type KeyDataResult = Result<KeyValueData, HyperbeeError>;
@@ -143,7 +143,7 @@ async fn make_child_key_index_iter(
     node: SharedNode,
     n_keys: usize,
     n_children: usize,
-) -> Result<Box<dyn DoubleEndedIterator<Item = usize>>, HyperbeeError> {
+) -> Result<Box<dyn DoubleEndedIterator<Item = usize> + Send>, HyperbeeError> {
     let is_leaf = n_children == 0;
     let step_by = if is_leaf { 2 } else { 1 };
 
@@ -257,8 +257,8 @@ pub(crate) struct Traverse<'a> {
     /// Leaf nodes get an iterator that on yields odd values.
     #[allow(clippy::type_complexity)]
     iter_fut:
-        Option<PinnedFut<'a, Result<Box<dyn DoubleEndedIterator<Item = usize>>, HyperbeeError>>>,
-    iter: Option<Pin<Box<dyn DoubleEndedIterator<Item = usize> + Unpin>>>,
+        Option<PinnedFut<'a, Result<Box<dyn DoubleEndedIterator<Item = usize> + Send>, HyperbeeError>>>,
+    iter: Option<Pin<Box<dyn DoubleEndedIterator<Item = usize> + Send + Unpin>>>,
 
     /// Future holding the next key
     next_key: Option<PinnedFut<'a, KeyDataResult>>,

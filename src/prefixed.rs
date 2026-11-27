@@ -130,7 +130,7 @@ impl Prefixed {
     pub async fn traverse<'a>(
         &self,
         conf: &TraverseConfig,
-    ) -> Result<impl Stream<Item = KeyDataResult> + 'a, HyperbeeError> {
+    ) -> Result<impl Stream<Item = KeyDataResult> + Send + 'a, HyperbeeError> {
         let end_of_prefix = increment_bytes(&self.prefix);
 
         let (min_value, min_inclusive) = match &conf.min_value {
