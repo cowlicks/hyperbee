@@ -54,7 +54,7 @@ impl Node {
         );
         let mid_key = self.keys.remove(0);
         let right = Node::new(
-            self.keys.drain(..).collect(),
+            std::mem::take(&mut self.keys),
             self.children.children.write().await.drain(..).collect(),
             self.blocks.clone(),
         );
