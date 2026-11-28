@@ -1,5 +1,16 @@
 //! Rust version of [hyperbee](https://github.com/holepunchto/hyperbee)
 //! A [B-tree](https://en.wikipedia.org/wiki/B-tree) built on top of [Hypercore](https://docs.pears.com/building-blocks/hypercore).
+#![warn(
+    //unreachable_pub, // TODO
+    missing_debug_implementations,
+    //missing_docs, // TODO
+    redundant_lifetimes,
+    non_local_definitions,
+    clippy::needless_pass_by_value,
+    clippy::needless_pass_by_ref_mut,
+    clippy::enum_glob_use,
+    clippy::unused_async,
+)]
 
 // TODO explain whyt Hyperebee is separate from Tree
 // it is the interface for using a hb directly
@@ -97,12 +108,12 @@ impl Child {
 }
 
 struct Children {
-    blocks: Shared<Blocks>,
+    blocks: Arc<Blocks>,
     children: RwLock<Vec<Child>>,
 }
 
 impl Children {
-    fn new(blocks: Shared<Blocks>, children: Vec<Child>) -> Self {
+    fn new(blocks: Arc<Blocks>, children: Vec<Child>) -> Self {
         Self {
             blocks,
             children: RwLock::new(children),
@@ -137,12 +148,7 @@ impl Children {
             let child_ref = &self.children.read().await[index].clone();
             (child_ref.seq, child_ref.offset)
         };
-        let block = self
-            .blocks
-            .read()
-            .await
-            .get(&seq, self.blocks.clone())
-            .await?;
+        let block = self.blocks.get(&seq, self.blocks.clone()).await?;
         let node = block.read().await.get_tree_node(offset)?;
         Ok(node)
     }
@@ -178,11 +184,11 @@ pub(crate) use wchildren;
 struct Node {
     keys: Vec<KeyValue>,
     children: Children,
-    blocks: Shared<Blocks>,
+    blocks: Arc<Blocks>,
 }
 
 impl Node {
-    fn new(keys: Vec<KeyValue>, children: Vec<Child>, blocks: Shared<Blocks>) -> Self {
+    fn new(keys: Vec<KeyValue>, children: Vec<Child>, blocks: Arc<Blocks>) -> Self {
         Node {
             keys,
             children: Children::new(blocks.clone(), children),
@@ -235,8 +241,6 @@ impl Node {
         let KeyValue { seq, .. } = self.keys[index];
         let key = self
             .blocks
-            .read()
-            .await
             .get(&seq, self.blocks.clone())
             .await?
             .read()
@@ -245,8 +249,6 @@ impl Node {
             .clone();
         let value = self
             .blocks
-            .read()
-            .await
             .get(&seq, self.blocks.clone())
             .await?
             .read()

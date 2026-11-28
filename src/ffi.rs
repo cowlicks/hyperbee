@@ -46,7 +46,7 @@ impl Hyperbee {
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
     pub async fn version(&self) -> u64 {
-        self.rust_hyperbee.read().await.version().await
+        self.rust_hyperbee.read().await.version()
     }
 
     /// Get the value corresponding to the provided `key` from the Hyperbee

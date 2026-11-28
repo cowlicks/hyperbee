@@ -54,7 +54,7 @@ impl Node {
         );
         let mid_key = self.keys.remove(0);
         let right = Node::new(
-            self.keys.drain(..).collect(),
+            std::mem::take(&mut self.keys),
             self.children.children.write().await.drain(..).collect(),
             self.blocks.clone(),
         );
@@ -80,7 +80,7 @@ impl Tree {
         // NB: do this before we call `version` because it can add the header block
         let maybe_root = self.get_root(true).await?;
 
-        let seq = self.version().await;
+        let seq = self.version();
         let mut changes: Changes = Changes::new(seq, key, value);
         let mut cur_key = KeyValue::new(seq);
         let mut children: Vec<Child> = vec![];
@@ -142,11 +142,11 @@ impl Tree {
                     if !path.is_empty() {
                         trace!("inserted into some child");
                         propagate_changes_up_tree(&mut changes, path, child).await;
-                        let _ = self.blocks.read().await.add_changes(changes).await?;
+                        let _ = self.blocks.add_changes(changes).await?;
                         return Ok((matched, Some(seq)));
                     };
 
-                    let _ = self.blocks.read().await.add_changes(changes).await?;
+                    let _ = self.blocks.add_changes(changes).await?;
                     return Ok((matched, Some(seq)));
                 }
 
@@ -182,7 +182,7 @@ impl Tree {
         // create a new root
         // put chlidren in node_schema then put the below thing
         changes.add_node(new_root);
-        let _ = self.blocks.read().await.add_changes(changes).await?;
+        let _ = self.blocks.add_changes(changes).await?;
 
         Ok((matched, Some(seq)))
     }
@@ -241,7 +241,7 @@ mod test {
         let (None, first_seq) = hb.put(b"a", None).await? else {
             panic!("should be None")
         };
-        assert_eq!(first_seq, hb.version().await - 1);
+        assert_eq!(first_seq, hb.version() - 1);
 
         let (Some(old_seq), _second_seq) = hb.put(b"a", None).await? else {
             panic!("should be Some")

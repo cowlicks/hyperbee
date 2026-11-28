@@ -13,13 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CI checks for pull requests
 - Enable basic replication
+- `Hyperbee::core` returns a reference to the underlying `Hypercore`.
 
 ### Changed
 
+- `Hyperbee::version` and `Hyperbee::add_stream` are no longer `async`. Remove the `.await` from calls to them.
+- Removed the internal async locks around `Tree` and `Blocks`, which were never written to.
 - `TraverseConfig::in_bounds` takes a slice instead of a `&Vec` now.
 - Bumped upstream dependencies.
 - Fixed broken python tests. FFI requires tokio now.
 - Work around some broken python & FFI tests
+- Reading a block that is not stored locally now waits for replication to deliver it, as in JS, instead of failing with `NoBlockAtSeqError`. Needs hypercore's unreleased `Hypercore::get_with_options` behaviour, patched in from a local checkout for now.
 
 ### Removed
 

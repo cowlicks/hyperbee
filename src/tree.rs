@@ -1,6 +1,7 @@
 use derive_builder::Builder;
-use futures_lite::{AsyncRead, AsyncWrite, Stream, StreamExt};
-use hypercore::{replication::SharedCore, AppendOutcome, HypercoreBuilder, Storage};
+use futures_lite::{Stream, StreamExt};
+use hypercore::{AppendOutcome, Hypercore, HypercoreBuilder, Storage};
+use hypercore_handshake::CipherTrait;
 use prost::Message;
 
 use crate::{
@@ -16,7 +17,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tokio::sync::RwLock;
 
 /// A key/value store built on [`hypercore::Hypercore`]. It uses an append only
 /// [B-Tree](https://en.wikipedia.org/wiki/B-tree) and is compatible with the [JavaScript Hyperbee
@@ -24,29 +24,26 @@ use tokio::sync::RwLock;
 #[derive(Debug, Builder)]
 #[builder(pattern = "owned", derive(Debug))]
 pub struct Tree {
-    pub blocks: Shared<Blocks>,
+    pub blocks: Arc<Blocks>,
 }
 
 impl Tree {
     /// add replication stream
-    pub async fn add_stream<S: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static>(
-        &self,
-        stream: S,
-        is_initiator: bool,
-    ) -> Result<(), HyperbeeError> {
-        self.blocks
-            .read()
-            .await
-            .add_stream(stream, is_initiator)
-            .await
+    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
+        self.blocks.add_stream(stream)
+    }
+
+    /// Get the underlying [`Hypercore`]
+    pub fn core(&self) -> &Hypercore {
+        self.blocks.core()
     }
 
     /// The number of blocks in the hypercore.
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
-    pub async fn version(&self) -> u64 {
-        self.blocks.read().await.info().await.length
+    pub fn version(&self) -> u64 {
+        self.blocks.info().length
     }
     /// Gets the root of the tree.
     /// When `ensure_header == true` write the hyperbee header onto the hypercore if it does not exist.
@@ -54,15 +51,15 @@ impl Tree {
         &self,
         ensure_header: bool,
     ) -> Result<Option<Shared<Node>>, HyperbeeError> {
-        let blocks = self.blocks.read().await;
-        let version = self.version().await;
+        let version = self.version();
         if version <= 1 {
             if version == 0 && ensure_header {
                 self.ensure_header().await?;
             }
             return Ok(None);
         }
-        let root = blocks
+        let root = self
+            .blocks
             .get(&(version - 1), self.blocks.clone())
             .await?
             .read()
@@ -120,7 +117,7 @@ impl Tree {
         &self,
         metadata: Option<Metadata>,
     ) -> Result<AppendOutcome, HyperbeeError> {
-        if self.blocks.read().await.info().await.length != 0 {
+        if self.blocks.info().length != 0 {
             return Err(HyperbeeError::HeaderAlreadyExists);
         }
         let header = Header {
@@ -131,7 +128,7 @@ impl Tree {
         header
             .encode(&mut buf)
             .map_err(HyperbeeError::HeaderEncodingError)?;
-        self.blocks.read().await.append(&buf).await
+        self.blocks.append(&buf).await
     }
 
     #[cfg(feature = "debug")]
@@ -145,17 +142,20 @@ impl Tree {
         Ok(out)
     }
 
-    /// Traverse the tree based on the given [`TraverseConfig`]
+    /// Traverse the tree based on the given [`TraverseConfig`]. Yields an empty stream when the
+    /// tree has no root yet (i.e. it is empty), matching [`Tree::get`]'s handling of that case.
     pub async fn traverse<'a>(
         &self,
         conf: TraverseConfig,
-    ) -> Result<impl Stream<Item = KeyDataResult> + 'a, HyperbeeError> {
-        let root = self
+    ) -> Result<impl Stream<Item = KeyDataResult> + Send + 'a, HyperbeeError> {
+        let stream: std::pin::Pin<Box<dyn Stream<Item = KeyDataResult> + Send + 'a>> = match self
             .get_root(false)
             .await?
-            .ok_or(HyperbeeError::NoRootError)?;
-        let stream = Traverse::new(root, conf);
-        Ok(stream.map(move |kv_and_node| kv_and_node.0))
+        {
+            Some(root) => Box::pin(Traverse::new(root, conf).map(move |kv_and_node| kv_and_node.0)),
+            None => Box::pin(futures_lite::stream::empty()),
+        };
+        Ok(stream)
     }
 
     pub async fn from_storage_dir<T: AsRef<Path>>(
@@ -163,29 +163,25 @@ impl Tree {
     ) -> Result<Tree, HyperbeeError> {
         let p: PathBuf = path_to_storage_dir.as_ref().to_owned();
         let storage = Storage::new_disk(&p, false).await?;
-        let hc = SharedCore::from_hypercore(HypercoreBuilder::new(storage).build().await?);
+        let hc = HypercoreBuilder::new(storage).build().await?;
         let blocks = BlocksBuilder::default().core(hc).build()?;
         Self::from_blocks(blocks)
     }
     pub async fn from_ram() -> Result<Tree, HyperbeeError> {
-        let hc = SharedCore::from_hypercore(
-            HypercoreBuilder::new(Storage::new_memory().await?)
-                .build()
-                .await?,
-        );
+        let hc = HypercoreBuilder::new(Storage::new_memory().await?)
+            .build()
+            .await?;
         let blocks = BlocksBuilder::default().core(hc).build()?;
         Self::from_blocks(blocks)
     }
 
-    pub fn from_hypercore<T: Into<SharedCore>>(hypercore: T) -> Result<Self, HyperbeeError> {
+    pub fn from_hypercore<T: Into<Hypercore>>(hypercore: T) -> Result<Self, HyperbeeError> {
         let blocks = BlocksBuilder::default().core(hypercore.into()).build()?;
         Self::from_blocks(blocks)
     }
 
     fn from_blocks(blocks: Blocks) -> Result<Self, HyperbeeError> {
-        Ok(TreeBuilder::default()
-            .blocks(Arc::new(RwLock::new(blocks)))
-            .build()?)
+        Ok(TreeBuilder::default().blocks(Arc::new(blocks)).build()?)
     }
 }
 
@@ -212,6 +208,19 @@ mod test {
             tree.get(b"hello").await?,
             Some((1u64, Some(b"world".into())))
         );
+        Ok(())
+    }
+
+    /// An empty tree has no root. `traverse` should yield an empty stream in that case, matching
+    /// `get`'s handling of the same situation (`Ok(None)`), rather than returning `NoRootError`.
+    #[tokio::test]
+    async fn traverse_on_empty_tree_yields_empty_stream() -> Result<(), HyperbeeError> {
+        let hc = HypercoreBuilder::new(Storage::new_memory().await?)
+            .build()
+            .await?;
+        let tree = Tree::from_hypercore(hc)?;
+        let mut stream = Box::pin(tree.traverse(TraverseConfig::default()).await?);
+        assert!(stream.next().await.is_none());
         Ok(())
     }
     #[cfg(feature = "debug")]

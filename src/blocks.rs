@@ -1,13 +1,9 @@
 use std::{collections::BTreeMap, fmt::Debug, sync::Arc};
 
 use derive_builder::Builder;
-use futures_lite::{AsyncRead, AsyncWrite};
-use hypercore::{
-    replication::{CoreInfo, CoreMethods},
-    AppendOutcome,
-};
+use hypercore::{AppendOutcome, Hypercore};
+use hypercore_handshake::CipherTrait;
 use prost::{bytes::Buf, DecodeError, Message};
-use replicator::ReplicatingCore;
 use tokio::sync::RwLock;
 use tracing::trace;
 
@@ -25,35 +21,37 @@ pub struct Blocks {
     // TODO make the cache smarter. Allow setting max size and strategy
     cache: Shared<BTreeMap<u64, Shared<BlockEntry>>>,
     #[builder(setter(custom))]
-    core: ReplicatingCore,
+    core: Hypercore,
 }
 
 impl BlocksBuilder {
-    pub fn core<T: Into<ReplicatingCore>>(mut self, core: T) -> Self {
+    pub fn core<T: Into<Hypercore>>(mut self, core: T) -> Self {
         self.core = Some(core.into());
         self
     }
 }
 
 impl Blocks {
-    pub async fn add_stream<S: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static>(
-        &self,
-        stream: S,
-        is_initiator: bool,
-    ) -> Result<(), HyperbeeError> {
-        self.core.add_stream(stream, is_initiator).await;
+    /// Get the underlying [`Hypercore`]
+    pub fn core(&self) -> &Hypercore {
+        &self.core
+    }
+
+    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
+        tokio::spawn(self.core.replicate(stream));
         Ok(())
     }
 
-    /// Get a BlockEntry for the given `seq`
+    /// Get a BlockEntry for the given `seq`, waiting for the block if it is not stored locally
+    /// (hypercore's `get` waits for replication, like JS). On a reader with no peer that has the
+    /// block, this waits indefinitely.
     /// # Errors
-    /// when the provided `seq` is not in the Hypercore
     /// when the data in the Hypercore block cannot be decoded
     #[tracing::instrument(skip(self, blocks))]
     pub async fn get(
         &self,
         seq: &u64,
-        blocks: Shared<Self>,
+        blocks: Arc<Self>,
     ) -> Result<Shared<BlockEntry>, HyperbeeError> {
         if let Some(block) = self.get_from_cache(seq).await {
             trace!("from cache");
@@ -76,19 +74,19 @@ impl Blocks {
     async fn get_from_core(
         &self,
         seq: &u64,
-        blocks: Shared<Self>,
+        blocks: Arc<Self>,
     ) -> Result<Option<BlockEntry>, HyperbeeError> {
         match self.core.get(*seq).await? {
             Some(core_block) => {
                 let node = NodeSchema::decode(&core_block[..])?;
-                Ok(Some(BlockEntry::new(node, blocks)?))
+                Ok(Some(BlockEntry::new(node, &blocks)?))
             }
             None => Ok(None),
         }
     }
 
-    pub async fn info(&self) -> hypercore::Info {
-        self.core.info().await
+    pub fn info(&self) -> hypercore::Info {
+        self.core.info()
     }
 
     pub async fn append(&self, value: &[u8]) -> Result<AppendOutcome, HyperbeeError> {
@@ -177,7 +175,7 @@ async fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
 }
 
 /// Deserialize bytes from a Hypercore block into [`Node`]s.
-fn make_node_vec<B: Buf>(buf: B, blocks: Shared<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
+fn make_node_vec<B: Buf>(buf: B, blocks: &Arc<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
     Ok(YoloIndex::decode(buf)?
         .levels
         .iter()
@@ -204,7 +202,7 @@ pub(crate) struct BlockEntry {
 }
 
 impl BlockEntry {
-    fn new(entry: NodeSchema, blocks: Shared<Blocks>) -> Result<Self, HyperbeeError> {
+    fn new(entry: NodeSchema, blocks: &Arc<Blocks>) -> Result<Self, HyperbeeError> {
         Ok(BlockEntry {
             nodes: make_node_vec(&entry.index[..], blocks)?,
             key: entry.key,
