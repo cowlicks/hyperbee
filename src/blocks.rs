@@ -8,13 +8,12 @@ use derive_builder::Builder;
 use hypercore::{AppendOutcome, Hypercore};
 use hypercore_handshake::CipherTrait;
 use prost::{bytes::Buf, DecodeError, Message};
-use tokio::sync::RwLock;
 use tracing::trace;
 
 use crate::{
     changes::Changes,
     messages::{Node as NodeSchema, YoloIndex},
-    Child, HyperbeeError, KeyValue, Node, Shared, SharedNode,
+    Child, HyperbeeError, KeyValue, Node, SharedNode,
 };
 
 #[derive(Builder, Debug)]
@@ -23,7 +22,7 @@ use crate::{
 pub struct Blocks {
     #[builder(default)]
     // TODO make the cache smarter. Allow setting max size and strategy
-    cache: Arc<sync::RwLock<BTreeMap<u64, Shared<BlockEntry>>>>,
+    cache: Arc<sync::RwLock<BTreeMap<u64, Arc<BlockEntry>>>>,
     #[builder(setter(custom))]
     core: Hypercore,
 }
@@ -56,7 +55,7 @@ impl Blocks {
         &self,
         seq: &u64,
         blocks: Arc<Self>,
-    ) -> Result<Shared<BlockEntry>, HyperbeeError> {
+    ) -> Result<Arc<BlockEntry>, HyperbeeError> {
         if let Some(block) = self.get_from_cache(seq) {
             trace!("from cache");
             Ok(block)
@@ -66,7 +65,7 @@ impl Blocks {
                 .get_from_core(seq, blocks)
                 .await?
                 .ok_or(HyperbeeError::NoBlockAtSeqError(*seq))?;
-            let block_entry = Arc::new(RwLock::new(block_entry));
+            let block_entry = Arc::new(block_entry);
             self.cache
                 .write()
                 .unwrap()
@@ -74,7 +73,7 @@ impl Blocks {
             Ok(block_entry)
         }
     }
-    fn get_from_cache(&self, seq: &u64) -> Option<Shared<BlockEntry>> {
+    fn get_from_cache(&self, seq: &u64) -> Option<Arc<BlockEntry>> {
         self.cache.read().unwrap().get(seq).cloned()
     }
 

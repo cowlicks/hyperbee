@@ -3,8 +3,10 @@ use tokio::sync::RwLock;
 
 use crate::{
     prefixed::{Prefixed as RustPrefixed, PrefixedConfig as RustPrefixedConfig},
-    Hyperbee as RustHyperbee, HyperbeeError, Shared,
+    Hyperbee as RustHyperbee, HyperbeeError,
 };
+
+type Shared<T> = Arc<RwLock<T>>;
 
 #[derive(Debug, uniffi::Record)]
 pub struct Gotten {

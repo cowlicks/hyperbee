@@ -41,7 +41,6 @@ use std::{
     sync::Arc,
 };
 
-use tokio::sync::RwLock;
 use tracing::trace;
 
 use blocks::Blocks;
@@ -53,7 +52,6 @@ pub use error::HyperbeeError;
 pub use hb::Hyperbee;
 pub use messages::header::Metadata;
 
-type Shared<T> = Arc<RwLock<T>>;
 type SharedNode = Arc<std::sync::RwLock<Node>>;
 type NodePath = Vec<(SharedNode, usize)>;
 
@@ -172,7 +170,7 @@ async fn get_child(node: &SharedNode, index: usize) -> Result<SharedNode, Hyperb
         (node.blocks.clone(), child)
     };
     let block = blocks.get(&child.seq, blocks.clone()).await?;
-    let child_node = block.read().await.get_tree_node(child.offset)?;
+    let child_node = block.get_tree_node(child.offset)?;
     Ok(child_node)
 }
 
@@ -185,7 +183,6 @@ async fn get_key_value(node: &SharedNode, index: usize) -> Result<KeyValueData, 
         (node.blocks.clone(), node.keys[index].seq)
     };
     let block = blocks.get(&seq, blocks.clone()).await?;
-    let block = block.read().await;
     Ok(KeyValueData {
         seq,
         key: block.key.clone(),

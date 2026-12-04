@@ -62,8 +62,6 @@ impl Tree {
             .blocks
             .get(&(version - 1), self.blocks.clone())
             .await?
-            .read()
-            .await
             .get_tree_node(0)?;
         Ok(Some(root))
     }
