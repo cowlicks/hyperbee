@@ -11,7 +11,7 @@ use crate::{
 /// After making changes to a tree, this function updates parent references all the way to the
 /// root.
 #[tracing::instrument(skip(changes, path))]
-pub async fn propagate_changes_up_tree(
+pub fn propagate_changes_up_tree(
     changes: &mut Changes,
     mut path: NodePath,
     new_child: Child,
@@ -137,7 +137,7 @@ impl Tree {
                     let child = changes.add_node(cur_node.clone());
                     if !path.is_empty() {
                         trace!("inserted into some child");
-                        propagate_changes_up_tree(&mut changes, path, child).await;
+                        propagate_changes_up_tree(&mut changes, path, child);
                         let _ = self.blocks.add_changes(changes).await?;
                         return Ok((matched, Some(seq)));
                     };

@@ -473,7 +473,7 @@ impl Tree {
         // if not root propagate changes
         if !path.is_empty() {
             info!("propagating changes");
-            propagate_changes_up_tree(&mut changes, path, child_ref).await;
+            propagate_changes_up_tree(&mut changes, path, child_ref);
         };
 
         self.blocks.add_changes(changes).await?;

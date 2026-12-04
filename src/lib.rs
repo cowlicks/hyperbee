@@ -11,6 +11,7 @@
     clippy::enum_glob_use,
     clippy::unused_async,
 )]
+#![deny(clippy::await_holding_lock)]
 
 // TODO explain whyt Hyperebee is separate from Tree
 // it is the interface for using a hb directly
