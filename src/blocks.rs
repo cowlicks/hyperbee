@@ -50,42 +50,34 @@ impl Blocks {
     /// block, this waits indefinitely.
     /// # Errors
     /// when the data in the Hypercore block cannot be decoded
-    #[tracing::instrument(skip(self, blocks))]
-    pub async fn get(
-        &self,
-        seq: &u64,
-        blocks: Arc<Self>,
-    ) -> Result<Arc<BlockEntry>, HyperbeeError> {
+    #[tracing::instrument(skip(self))]
+    pub async fn get(self: &Arc<Self>, seq: u64) -> Result<Arc<BlockEntry>, HyperbeeError> {
         if let Some(block) = self.get_from_cache(seq) {
             trace!("from cache");
             Ok(block)
         } else {
             trace!("from Hypercore");
             let block_entry = self
-                .get_from_core(seq, blocks)
+                .get_from_core(seq)
                 .await?
-                .ok_or(HyperbeeError::NoBlockAtSeqError(*seq))?;
+                .ok_or(HyperbeeError::NoBlockAtSeqError(seq))?;
             let block_entry = Arc::new(block_entry);
-            self.cache
-                .write()
-                .unwrap()
-                .insert(*seq, block_entry.clone());
+            self.cache.write().unwrap().insert(seq, block_entry.clone());
             Ok(block_entry)
         }
     }
-    fn get_from_cache(&self, seq: &u64) -> Option<Arc<BlockEntry>> {
-        self.cache.read().unwrap().get(seq).cloned()
+    fn get_from_cache(&self, seq: u64) -> Option<Arc<BlockEntry>> {
+        self.cache.read().unwrap().get(&seq).cloned()
     }
 
     async fn get_from_core(
-        &self,
-        seq: &u64,
-        blocks: Arc<Self>,
+        self: &Arc<Self>,
+        seq: u64,
     ) -> Result<Option<BlockEntry>, HyperbeeError> {
-        match self.core.get(*seq).await? {
+        match self.core.get(seq).await? {
             Some(core_block) => {
                 let node = NodeSchema::decode(&core_block[..])?;
-                Ok(Some(BlockEntry::new(node, &blocks)?))
+                Ok(Some(BlockEntry::new(node, self)?))
             }
             None => Ok(None),
         }

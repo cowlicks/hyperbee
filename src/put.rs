@@ -11,11 +11,7 @@ use crate::{
 /// After making changes to a tree, this function updates parent references all the way to the
 /// root.
 #[tracing::instrument(skip(changes, path))]
-pub fn propagate_changes_up_tree(
-    changes: &mut Changes,
-    mut path: NodePath,
-    new_child: Child,
-) {
+pub fn propagate_changes_up_tree(changes: &mut Changes, mut path: NodePath, new_child: Child) {
     let mut cur_child = new_child;
     loop {
         // this should add children to node
@@ -306,13 +302,13 @@ mod test {
 
     #[tokio::test]
     async fn multi_put() -> Result<(), Box<dyn std::error::Error>> {
-        let mut hb = Tree::from_ram().await?;
+        let hb = Tree::from_ram().await?;
         for i in 0..100 {
             let is = i.to_string();
             let key = is.clone().as_bytes().to_vec();
             let val = Some(key.clone());
             hb.put(&key, val.as_deref()).await?;
-            hb = check_tree(hb).await?;
+            check_tree(&hb).await?;
 
             for j in 0..(i + 1) {
                 let js = j.to_string();
@@ -328,7 +324,7 @@ mod test {
     #[tokio::test]
     async fn shuffled_put() -> Result<(), Box<dyn std::error::Error>> {
         let rand = Rand::default();
-        let mut hb = Tree::from_ram().await?;
+        let hb = Tree::from_ram().await?;
 
         let keys: Vec<Vec<u8>> = (0..100).map(i32_key_vec).collect();
         let keys = rand.shuffle(keys);
@@ -346,7 +342,7 @@ mod test {
                 assert_eq!(res.1, val);
             }
 
-            hb = check_tree(hb).await?;
+            check_tree(&hb).await?;
         }
         Ok(())
     }

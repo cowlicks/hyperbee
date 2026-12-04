@@ -558,7 +558,7 @@ mod test {
 
         let res = hb.get(&keys[1].clone()).await?;
         assert!(res.is_some());
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -570,7 +570,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -582,7 +582,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -595,7 +595,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -608,7 +608,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -621,7 +621,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -633,7 +633,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -646,7 +646,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -659,7 +659,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -670,7 +670,7 @@ mod test {
             hb.del(k).await?;
             let res = hb.get(k).await?;
             assert_eq!(res, None);
-            check_tree(hb.clone()).await?;
+            check_tree(&hb).await?;
         }
         Ok(())
     }
@@ -694,7 +694,7 @@ mod test {
             hb.del(k).await?;
             let res = hb.get(k).await?;
             assert_eq!(res, None);
-            check_tree(hb.clone()).await?;
+            check_tree(&hb).await?;
         }
         Ok(())
     }

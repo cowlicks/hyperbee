@@ -58,11 +58,7 @@ impl Tree {
             }
             return Ok(None);
         }
-        let root = self
-            .blocks
-            .get(&(version - 1), self.blocks.clone())
-            .await?
-            .get_tree_node(0)?;
+        let root = self.blocks.get(version - 1).await?.get_tree_node(0)?;
         Ok(Some(root))
     }
 
@@ -179,14 +175,6 @@ impl Tree {
 
     fn from_blocks(blocks: Blocks) -> Result<Self, HyperbeeError> {
         Ok(TreeBuilder::default().blocks(Arc::new(blocks)).build()?)
-    }
-}
-
-impl Clone for Tree {
-    fn clone(&self) -> Self {
-        Self {
-            blocks: self.blocks.clone(),
-        }
     }
 }
 

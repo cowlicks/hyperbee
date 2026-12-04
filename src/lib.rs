@@ -170,7 +170,7 @@ async fn get_child(node: &SharedNode, index: usize) -> Result<SharedNode, Hyperb
         let child = node.children[index].clone();
         (node.blocks.clone(), child)
     };
-    let block = blocks.get(&child.seq, blocks.clone()).await?;
+    let block = blocks.get(child.seq).await?;
     let child_node = block.get_tree_node(child.offset)?;
     Ok(child_node)
 }
@@ -183,7 +183,7 @@ async fn get_key_value(node: &SharedNode, index: usize) -> Result<KeyValueData, 
         let node = node.read().unwrap();
         (node.blocks.clone(), node.keys[index].seq)
     };
-    let block = blocks.get(&seq, blocks.clone()).await?;
+    let block = blocks.get(seq).await?;
     Ok(KeyValueData {
         seq,
         key: block.key.clone(),

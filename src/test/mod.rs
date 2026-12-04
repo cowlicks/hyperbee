@@ -101,7 +101,7 @@ pub async fn check_node(node: SharedNode) {
 /// * # keys + 1 == # children unless this is a leaf node
 /// * key's keys are between the nodes
 /// * all children respect these invariants
-pub async fn check_tree(hb: Tree) -> Result<Tree, Box<dyn std::error::Error>> {
+pub async fn check_tree(hb: &Tree) -> Result<(), Box<dyn std::error::Error>> {
     let root = hb
         .get_root(false)
         .await?
@@ -130,7 +130,7 @@ pub async fn check_tree(hb: Tree) -> Result<Tree, Box<dyn std::error::Error>> {
             .expect("get child always works in tests");
         check_node(child).await;
     }
-    Ok(hb)
+    Ok(())
 }
 
 /// Macro used for creating trees for testing.
