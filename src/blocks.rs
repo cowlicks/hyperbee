@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fmt::Debug, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt::Debug,
+    sync::{self, Arc},
+};
 
 use derive_builder::Builder;
 use hypercore::{AppendOutcome, Hypercore};
@@ -19,7 +23,7 @@ use crate::{
 pub struct Blocks {
     #[builder(default)]
     // TODO make the cache smarter. Allow setting max size and strategy
-    cache: Shared<BTreeMap<u64, Shared<BlockEntry>>>,
+    cache: Arc<sync::RwLock<BTreeMap<u64, Shared<BlockEntry>>>>,
     #[builder(setter(custom))]
     core: Hypercore,
 }
@@ -53,7 +57,7 @@ impl Blocks {
         seq: &u64,
         blocks: Arc<Self>,
     ) -> Result<Shared<BlockEntry>, HyperbeeError> {
-        if let Some(block) = self.get_from_cache(seq).await {
+        if let Some(block) = self.get_from_cache(seq) {
             trace!("from cache");
             Ok(block)
         } else {
@@ -63,12 +67,15 @@ impl Blocks {
                 .await?
                 .ok_or(HyperbeeError::NoBlockAtSeqError(*seq))?;
             let block_entry = Arc::new(RwLock::new(block_entry));
-            self.cache.write().await.insert(*seq, block_entry.clone());
+            self.cache
+                .write()
+                .unwrap()
+                .insert(*seq, block_entry.clone());
             Ok(block_entry)
         }
     }
-    async fn get_from_cache(&self, seq: &u64) -> Option<Shared<BlockEntry>> {
-        self.cache.read().await.get(seq).cloned()
+    fn get_from_cache(&self, seq: &u64) -> Option<Shared<BlockEntry>> {
+        self.cache.read().unwrap().get(seq).cloned()
     }
 
     async fn get_from_core(

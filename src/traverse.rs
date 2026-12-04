@@ -256,8 +256,9 @@ pub(crate) struct Traverse<'a> {
     /// The index to the current key/child within the keys/children is geven by `i >> 1`.
     /// Leaf nodes get an iterator that on yields odd values.
     #[allow(clippy::type_complexity)]
-    iter_fut:
-        Option<PinnedFut<'a, Result<Box<dyn DoubleEndedIterator<Item = usize> + Send>, HyperbeeError>>>,
+    iter_fut: Option<
+        PinnedFut<'a, Result<Box<dyn DoubleEndedIterator<Item = usize> + Send>, HyperbeeError>>,
+    >,
     iter: Option<Pin<Box<dyn DoubleEndedIterator<Item = usize> + Send + Unpin>>>,
 
     /// Future holding the next key
