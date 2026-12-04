@@ -4,8 +4,8 @@ use std::sync::RwLock;
 use tracing::trace;
 
 use crate::{
-    changes::Changes, get_key_value, nearest_node, wchildren, Child, HyperbeeError, KeyValue,
-    KeyValueData, Node, NodePath, SharedNode, Tree, MAX_KEYS,
+    changes::Changes, get_key_value, nearest_node, Child, HyperbeeError, KeyValue, KeyValueData,
+    Node, NodePath, SharedNode, Tree, MAX_KEYS,
 };
 
 /// After making changes to a tree, this function updates parent references all the way to the
@@ -24,7 +24,7 @@ pub async fn propagate_changes_up_tree(
             None => break,
             Some(x) => x,
         };
-        wchildren!(node)[index] = cur_child;
+        node.write().unwrap().children[index] = cur_child;
         cur_child = changes.add_node(node);
     }
 }
@@ -45,9 +45,6 @@ impl Node {
         let left = Node::new(
             self.keys.splice(0..key_median_index, vec![]).collect(),
             self.children
-                .children
-                .write()
-                .unwrap()
                 .splice(0..children_median_index, vec![])
                 .collect(),
             self.blocks.clone(),
@@ -55,7 +52,7 @@ impl Node {
         let mid_key = self.keys.remove(0);
         let right = Node::new(
             std::mem::take(&mut self.keys),
-            self.children.children.write().unwrap().drain(..).collect(),
+            std::mem::take(&mut self.children),
             self.blocks.clone(),
         );
         (

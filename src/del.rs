@@ -1,7 +1,7 @@
 use crate::{
     changes::Changes, get_child, get_key_value, keys::InfiniteKeys, min_keys, nearest_node,
-    put::propagate_changes_up_tree, wchildren, Child, HyperbeeError, KeyValue, KeyValueData,
-    NodePath, SharedNode, Tree, MAX_KEYS,
+    put::propagate_changes_up_tree, Child, HyperbeeError, KeyValue, KeyValueData, NodePath,
+    SharedNode, Tree, MAX_KEYS,
 };
 
 use tracing::info;
@@ -114,8 +114,13 @@ impl Side {
             return None;
         }
         Some(match self {
-            Right => wchildren!(donor).remove(0),
-            Left => wchildren!(donor).pop().expect("node is not a leaf"),
+            Right => donor.write().unwrap().children.remove(0),
+            Left => donor
+                .write()
+                .unwrap()
+                .children
+                .pop()
+                .expect("node is not a leaf"),
         })
     }
 
@@ -146,13 +151,13 @@ impl Side {
             Right => {
                 deficient_child.write().unwrap().keys.push(key);
                 if let Some(child) = child {
-                    wchildren!(deficient_child).push(child);
+                    deficient_child.write().unwrap().children.push(child);
                 }
             }
             Left => {
                 deficient_child.write().unwrap().keys.insert(0, key);
                 if let Some(child) = child {
-                    wchildren!(deficient_child).insert(0, child);
+                    deficient_child.write().unwrap().children.insert(0, child);
                 }
             }
         }
@@ -200,8 +205,8 @@ impl Side {
             donated_child,
         );
 
-        wchildren!(father)[donor_index] = changes.add_node(donor);
-        wchildren!(father)[deficient_index] = changes.add_node(deficient_child);
+        father.write().unwrap().children[donor_index] = changes.add_node(donor);
+        father.write().unwrap().children[deficient_index] = changes.add_node(deficient_child);
 
         Ok(father)
     }
@@ -262,25 +267,30 @@ impl Side {
             Right => deficient_index + 1,
             Left => deficient_index,
         };
-        wchildren!(father).splice(right_child_index..=right_child_index, vec![]);
-
-        // Move donated key from father and RHS keys into LHS
-        let n_left_keys = left.read().unwrap().keys.len();
-        let mut keys_to_add = vec![donated_key_from_father];
-        keys_to_add.append(&mut right.write().unwrap().keys);
-        left.write()
+        father
+            .write()
             .unwrap()
-            .keys
-            .splice(n_left_keys..n_left_keys, keys_to_add);
-        // Move RHS children into LHS
-        let right_children: Vec<Child> = wchildren!(right).drain(..).collect();
-        let n_left_children = left.read().unwrap().n_children();
-        wchildren!(left).splice(n_left_children..n_left_children, right_children);
+            .children
+            .splice(right_child_index..=right_child_index, vec![]);
+
+        // Move donated key from father, then RHS keys and children, into LHS.
+        // `left` and `right` are distinct siblings, so holding both locks cannot self-deadlock.
+        {
+            let mut left = left.write().unwrap();
+            let mut right = right.write().unwrap();
+            left.keys.push(donated_key_from_father);
+            left.keys.append(&mut right.keys);
+            left.children.append(&mut right.children);
+        }
         // Replace new LHS child in the father
         info!("add merged nodes father changes: {left:#?}");
         let left_ref = changes.add_node(left.clone());
 
-        wchildren!(father).splice((right_child_index - 1)..(right_child_index), vec![left_ref]);
+        father
+            .write()
+            .unwrap()
+            .children
+            .splice((right_child_index - 1)..(right_child_index), vec![left_ref]);
         Ok(Some(father))
     }
 }
@@ -380,14 +390,7 @@ async fn repair(
         {
             // get the ref of the new root, which is the ref to child 0 in the father
             info!("\nrepair removed all keys from root. Replacing root with it's child");
-            break father_with_repaired_child
-                .read()
-                .unwrap()
-                .children
-                .children
-                .read()
-                .unwrap()[0]
-                .clone();
+            break father_with_repaired_child.read().unwrap().children[0].clone();
         }
 
         // if no more nodes, or father does not need repair, we are done

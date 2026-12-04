@@ -14,7 +14,7 @@ use tracing::trace;
 use crate::{
     changes::Changes,
     messages::{Node as NodeSchema, YoloIndex},
-    wchildren, Child, HyperbeeError, KeyValue, Node, Shared, SharedNode,
+    Child, HyperbeeError, KeyValue, Node, Shared, SharedNode,
 };
 
 #[derive(Builder, Debug)]
@@ -143,9 +143,6 @@ fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode, usize
     node.read()
         .unwrap()
         .children
-        .children
-        .read()
-        .unwrap()
         .iter()
         .enumerate()
         .filter(|(_i, c)| c.seq == seq)
@@ -168,9 +165,9 @@ fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
         // Get the next child, update it's offset
 
         // The get the childs old offset, so we can get the node it points to
-        let old_offset = node.read().unwrap().children.children.read().unwrap()[child_index].offset;
+        let old_offset = node.read().unwrap().children[child_index].offset;
         // The child's node is pushed into `out` so it's offset will be `out.len()`
-        wchildren!(node)[child_index].offset = out.len() as u64;
+        node.write().unwrap().children[child_index].offset = out.len() as u64;
 
         let childs_node = nodes[old_offset as usize].clone();
         // Push the child's node into the output

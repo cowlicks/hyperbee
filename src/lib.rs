@@ -107,70 +107,10 @@ impl Child {
     }
 }
 
-struct Children {
-    children: std::sync::RwLock<Vec<Child>>,
-}
-
-impl Children {
-    fn new(children: Vec<Child>) -> Self {
-        Self {
-            children: std::sync::RwLock::new(children),
-        }
-    }
-
-    #[tracing::instrument(skip(self, new_children))]
-    fn insert(&self, index: usize, new_children: Vec<Child>) {
-        if new_children.is_empty() {
-            trace!("no children to insert, do nothing");
-            return;
-        }
-
-        let replace_split_child = match new_children.is_empty() {
-            true => 0,
-            false => 1,
-        };
-        trace!(
-            "replacing child @ [{}] with [{}] children.",
-            index,
-            new_children.len()
-        );
-        self.children
-            .write()
-            .unwrap()
-            .splice(index..(index + replace_split_child), new_children);
-    }
-
-    fn len(&self) -> usize {
-        self.children.read().unwrap().len()
-    }
-}
-
-impl Debug for Children {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.children.try_read() {
-            Ok(children) => {
-                let mut dl = f.debug_list();
-                for child in children.iter() {
-                    dl.entry(&format_args!("({}, {})", child.seq, child.offset));
-                }
-                dl.finish()
-            }
-            Err(_) => write!(f, "<locked>"),
-        }
-    }
-}
-
-macro_rules! wchildren {
-    ($node:expr) => {
-        $node.read().unwrap().children.children.write().unwrap()
-    };
-}
-pub(crate) use wchildren;
-
 /// A node of the B-Tree within the [`Hyperbee`]
 struct Node {
     keys: Vec<KeyValue>,
-    children: Children,
+    children: Vec<Child>,
     blocks: Arc<Blocks>,
 }
 
@@ -178,7 +118,7 @@ impl Node {
     fn new(keys: Vec<KeyValue>, children: Vec<Child>, blocks: Arc<Blocks>) -> Self {
         Node {
             keys,
-            children: Children::new(children),
+            children,
             blocks,
         }
     }
@@ -194,7 +134,7 @@ impl Node {
     /// Serialize this node
     fn to_level(&self) -> yolo_index::Level {
         let mut children = vec![];
-        for c in self.children.children.read().unwrap().iter() {
+        for c in self.children.iter() {
             children.push(c.seq);
             children.push(c.offset);
         }
@@ -209,7 +149,16 @@ impl Node {
     fn insert(&mut self, key_ref: KeyValue, children: Vec<Child>, range: Range<usize>) {
         trace!("inserting [{}] children", children.len());
         self.keys.splice(range.clone(), vec![key_ref]);
-        self.children.insert(range.start, children);
+        if children.is_empty() {
+            trace!("no children to insert, do nothing");
+            return;
+        }
+        trace!(
+            "replacing child @ [{}] with [{}] children.",
+            range.start,
+            children.len()
+        );
+        self.children.splice(range.start..=range.start, children);
     }
 }
 
@@ -219,7 +168,7 @@ impl Node {
 async fn get_child(node: &SharedNode, index: usize) -> Result<SharedNode, HyperbeeError> {
     let (blocks, child) = {
         let node = node.read().unwrap();
-        let child = node.children.children.read().unwrap()[index].clone();
+        let child = node.children[index].clone();
         (node.blocks.clone(), child)
     };
     let block = blocks.get(&child.seq, blocks.clone()).await?;
@@ -272,7 +221,16 @@ fn node_debug<T: Deref<Target = Node>>(
             "keys",
             &format_args!("{:?}", node.keys.iter().map(|k| k.seq).collect::<Vec<_>>()),
         )
-        .field("children", &node.children)
+        .field(
+            "children",
+            &format_args!(
+                "{:?}",
+                node.children
+                    .iter()
+                    .map(|child| (child.seq, child.offset))
+                    .collect::<Vec<_>>()
+            ),
+        )
         .finish()
 }
 
