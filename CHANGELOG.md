@@ -14,11 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI checks for pull requests
 - Enable basic replication
 - `Hyperbee::core` returns a reference to the underlying `Hypercore`.
+- `Hyperbee` implements `Clone`. Clones are cheap and share the same tree and `Hypercore`, so a clone can be moved into a future that doesn't borrow the original.
 
 ### Changed
 
 - `Hyperbee::version` and `Hyperbee::add_stream` are no longer `async`. Remove the `.await` from calls to them.
-- Removed the internal async locks around `Tree` and `Blocks`, which were never written to.
+- Hyperbee no longer uses async locks internally. `Tree`, `Blocks`, block entries and the FFI wrappers have no lock, and tree nodes and the block cache use sync locks that are never held across an `.await`. A block fetch that waits on the network no longer blocks other operations on the same node.
+- FFI: `Hyperbee.version()` and `Hyperbee.sub()` are no longer async. Remove the `await` from calls to them.
 - `TraverseConfig::in_bounds` takes a slice instead of a `&Vec` now.
 - Bumped upstream dependencies.
 - Fixed broken python tests. FFI requires tokio now.

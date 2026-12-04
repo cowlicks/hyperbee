@@ -34,7 +34,7 @@ async def main():
 
     config = PrefixedConfig(bytes([0]))
     hb = await hyperbee_from_ram()
-    sub_hb = await hb.sub(prefix, config)
+    sub_hb = hb.sub(prefix, config)
 
     await hb.put(key, val_no_pref)
     await sub_hb.put(key, val_with_pref)
@@ -104,10 +104,10 @@ async fn check_version() -> Result<()> {
         "
 async def main():
     hb = await hyperbee_from_ram()
-    x = await hb.version()
+    x = hb.version()
     assert(x == 0)
     await hb.put(b'foo', None)
-    x = await hb.version()
+    x = hb.version()
     assert(x == 2)
 ",
     )?;

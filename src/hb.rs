@@ -20,7 +20,11 @@ use crate::{
 /// [getting](Hyperbee::get), and [deleting](Hyperbee::del) key-value pair. As well as creating
 /// [sorted iterators](Hyperbee::traverse), and ["sub" B-Trees](Hyperbee::sub) for grouping related
 /// data.
-#[derive(Debug, Builder)]
+///
+/// Cloning is cheap: clones share the same tree and [`Hypercore`](hypercore::Hypercore). Use a
+/// clone to get a future that doesn't borrow the original, e.g. to store it alongside other work:
+/// `let hb = hb.clone(); async move { hb.get(&key).await }`.
+#[derive(Debug, Clone, Builder)]
 #[builder(pattern = "owned", derive(Debug))]
 pub struct Hyperbee {
     tree: Arc<Tree>,

@@ -42,11 +42,7 @@ impl Hyperbee {
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
-    #[expect(
-        clippy::unused_async,
-        reason = "kept async so the exported signature is unchanged until the public API step"
-    )]
-    pub async fn version(&self) -> u64 {
+    pub fn version(&self) -> u64 {
         self.rust_hyperbee.version()
     }
 
@@ -77,11 +73,7 @@ impl Hyperbee {
     /// Requires a config object to define the seperator between the prefix and the key.
     /// Create the config with [`default_sub_config`]. This provides gives a NULL bytes seperator,
     /// which is the same value as the Holepunch JavaScript library.
-    #[expect(
-        clippy::unused_async,
-        reason = "kept async so the exported signature is unchanged until the public API step"
-    )]
-    async fn sub(&self, prefix: &[u8], config: RustPrefixedConfig) -> Prefixed {
+    fn sub(&self, prefix: &[u8], config: RustPrefixedConfig) -> Prefixed {
         Prefixed {
             rust_prefixed: self.rust_hyperbee.sub(prefix, config),
         }
