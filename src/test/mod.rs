@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::OnceCell;
 
-use crate::{min_keys, SharedNode, Tree, MAX_KEYS};
+use crate::{get_child, get_key_value, min_keys, SharedNode, Tree, MAX_KEYS};
 
 #[allow(dead_code)]
 static INIT_LOG: OnceCell<()> = OnceCell::const_new();
@@ -47,7 +47,7 @@ fn interleave<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
 #[async_recursion::async_recursion(?Send)]
 pub async fn check_node(node: SharedNode) {
     let (n_keys, n_children) = {
-        let r_node = node.read().await;
+        let r_node = node.read().unwrap();
         (r_node.keys.len(), r_node.n_children())
     };
 
@@ -66,9 +66,7 @@ pub async fn check_node(node: SharedNode) {
     let mut keys_vec = vec![];
     for i in 0..n_keys {
         keys_vec.push(
-            node.read()
-                .await
-                .get_key_value(i)
+            get_key_value(&node, i)
                 .await
                 .expect("should always get key in tests")
                 .key,
@@ -78,17 +76,11 @@ pub async fn check_node(node: SharedNode) {
     is_sorted(&keys_vec);
     let mut children_vec = vec![];
     for i in 0..n_children {
-        let child = node
-            .read()
-            .await
-            .get_child(i)
+        let child = get_child(&node, i)
             .await
             .expect("get child always works in tests");
         children_vec.push(
-            child
-                .read()
-                .await
-                .get_key_value(0)
+            get_key_value(&child, 0)
                 .await
                 .expect("nodes must always have a key")
                 .key,
@@ -116,7 +108,7 @@ pub async fn check_tree(hb: Tree) -> Result<Tree, Box<dyn std::error::Error>> {
         .expect("We would only be checking an exiting tree");
 
     let (n_keys, n_children) = {
-        let r_root = root.read().await;
+        let r_root = root.read().unwrap();
         (r_root.keys.len(), r_root.n_children())
     };
 
@@ -133,10 +125,7 @@ pub async fn check_tree(hb: Tree) -> Result<Tree, Box<dyn std::error::Error>> {
     }
 
     for i in 0..n_children {
-        let child = root
-            .read()
-            .await
-            .get_child(i)
+        let child = get_child(&root, i)
             .await
             .expect("get child always works in tests");
         check_node(child).await;

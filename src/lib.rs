@@ -54,7 +54,7 @@ pub use hb::Hyperbee;
 pub use messages::header::Metadata;
 
 type Shared<T> = Arc<RwLock<T>>;
-type SharedNode = Shared<Node>;
+type SharedNode = Arc<std::sync::RwLock<Node>>;
 type NodePath = Vec<(SharedNode, usize)>;
 
 /// Same value as JS hyperbee https://github.com/holepunchto/hyperbee/blob/e1b398f5afef707b73e62f575f2b166bcef1fa34/index.js#L663
@@ -108,14 +108,12 @@ impl Child {
 }
 
 struct Children {
-    blocks: Arc<Blocks>,
     children: std::sync::RwLock<Vec<Child>>,
 }
 
 impl Children {
-    fn new(blocks: Arc<Blocks>, children: Vec<Child>) -> Self {
+    fn new(children: Vec<Child>) -> Self {
         Self {
-            blocks,
             children: std::sync::RwLock::new(children),
         }
     }
@@ -142,17 +140,6 @@ impl Children {
             .splice(index..(index + replace_split_child), new_children);
     }
 
-    #[tracing::instrument(skip(self))]
-    async fn get_child(&self, index: usize) -> Result<Shared<Node>, HyperbeeError> {
-        let (seq, offset) = {
-            let child_ref = &self.children.read().unwrap()[index].clone();
-            (child_ref.seq, child_ref.offset)
-        };
-        let block = self.blocks.get(&seq, self.blocks.clone()).await?;
-        let node = block.read().await.get_tree_node(offset)?;
-        Ok(node)
-    }
-
     fn len(&self) -> usize {
         self.children.read().unwrap().len()
     }
@@ -175,7 +162,7 @@ impl Debug for Children {
 
 macro_rules! wchildren {
     ($node:expr) => {
-        $node.read().await.children.children.write().unwrap()
+        $node.read().unwrap().children.children.write().unwrap()
     };
 }
 pub(crate) use wchildren;
@@ -191,7 +178,7 @@ impl Node {
     fn new(keys: Vec<KeyValue>, children: Vec<Child>, blocks: Arc<Blocks>) -> Self {
         Node {
             keys,
-            children: Children::new(blocks.clone(), children),
+            children: Children::new(children),
             blocks,
         }
     }
@@ -202,25 +189,6 @@ impl Node {
 
     fn is_leaf(&self) -> bool {
         self.n_children() == 0
-    }
-
-    #[cfg(feature = "debug")]
-    /// The number of children between this node and a leaf + 1
-    pub async fn height(&self) -> Result<usize, HyperbeeError> {
-        if self.is_leaf() {
-            Ok(1)
-        } else {
-            let mut out = 1;
-            let mut cur_child = self.get_child(0).await?;
-            loop {
-                out += 1;
-                if cur_child.read().await.n_children() == 0 {
-                    return Ok(out);
-                }
-                let next_child = cur_child.read().await.get_child(0).await?;
-                cur_child = next_child;
-            }
-        }
     }
 
     /// Serialize this node
@@ -236,33 +204,6 @@ impl Node {
         }
     }
 
-    #[tracing::instrument(skip(self))]
-    async fn get_key_value(&self, index: usize) -> Result<KeyValueData, HyperbeeError> {
-        let KeyValue { seq, .. } = self.keys[index];
-        let key = self
-            .blocks
-            .get(&seq, self.blocks.clone())
-            .await?
-            .read()
-            .await
-            .key
-            .clone();
-        let value = self
-            .blocks
-            .get(&seq, self.blocks.clone())
-            .await?
-            .read()
-            .await
-            .value
-            .clone();
-        Ok(KeyValueData { seq, key, value })
-    }
-
-    /// Get the child at the provided index
-    async fn get_child(&self, index: usize) -> Result<Shared<Node>, HyperbeeError> {
-        self.children.get_child(index).await
-    }
-
     /// Insert a key and it's children into [`self`].
     #[tracing::instrument(skip(self, key_ref, children, range))]
     fn insert(&mut self, key_ref: KeyValue, children: Vec<Child>, range: Range<usize>) {
@@ -270,6 +211,49 @@ impl Node {
         self.keys.splice(range.clone(), vec![key_ref]);
         self.children.insert(range.start, children);
     }
+}
+
+/// Load the child at `index` of `node`.
+/// The child pointer is copied out under the lock, so no guard is held while the block loads.
+#[tracing::instrument(skip(node))]
+async fn get_child(node: &SharedNode, index: usize) -> Result<SharedNode, HyperbeeError> {
+    let (blocks, child) = {
+        let node = node.read().unwrap();
+        let child = node.children.children.read().unwrap()[index].clone();
+        (node.blocks.clone(), child)
+    };
+    let block = blocks.get(&child.seq, blocks.clone()).await?;
+    let child_node = block.read().await.get_tree_node(child.offset)?;
+    Ok(child_node)
+}
+
+/// Load the key and value at `index` of `node`.
+/// The key's `seq` is copied out under the lock, so no guard is held while the block loads.
+#[tracing::instrument(skip(node))]
+async fn get_key_value(node: &SharedNode, index: usize) -> Result<KeyValueData, HyperbeeError> {
+    let (blocks, seq) = {
+        let node = node.read().unwrap();
+        (node.blocks.clone(), node.keys[index].seq)
+    };
+    let block = blocks.get(&seq, blocks.clone()).await?;
+    let block = block.read().await;
+    Ok(KeyValueData {
+        seq,
+        key: block.key.clone(),
+        value: block.value.clone(),
+    })
+}
+
+#[cfg(feature = "debug")]
+/// The number of nodes between `node` and a leaf, counting both ends
+async fn height(node: &SharedNode) -> Result<usize, HyperbeeError> {
+    let mut height = 1;
+    let mut current_node = node.clone();
+    while !current_node.read().unwrap().is_leaf() {
+        current_node = get_child(&current_node, 0).await?;
+        height += 1;
+    }
+    Ok(height)
 }
 
 /// custom debug because the struct is recursive
@@ -315,7 +299,7 @@ where
 {
     let child_index: usize = 'found: {
         // Binary search current node for matching key, or index of next child
-        let n_keys = node.read().await.keys.len();
+        let n_keys = node.read().unwrap().keys.len();
         if n_keys == 0 {
             break 'found n_keys;
         }
@@ -328,7 +312,7 @@ where
                 seq,
                 key: other_key,
                 ..
-            } = node.read().await.get_key_value(mid).await?;
+            } = get_key_value(&node, mid).await?;
 
             // if matching key, we are done!
             if key == &other_key[..] {
@@ -386,12 +370,12 @@ where
             out_path.push((current_node.clone(), child_index));
 
             // found match or reached leaf
-            if matched.is_some() || current_node.read().await.is_leaf() {
+            if matched.is_some() || current_node.read().unwrap().is_leaf() {
                 return Ok((matched, out_path));
             }
 
             // continue to next node
-            current_node.read().await.get_child(child_index).await?
+            get_child(&current_node, child_index).await?
         };
         current_node = next_node;
     }

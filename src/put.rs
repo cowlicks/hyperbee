@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use tokio::sync::RwLock;
+use std::sync::RwLock;
 use tracing::trace;
 
 use crate::{
-    changes::Changes, nearest_node, wchildren, Child, HyperbeeError, KeyValue, KeyValueData, Node,
-    NodePath, SharedNode, Tree, MAX_KEYS,
+    changes::Changes, get_key_value, nearest_node, wchildren, Child, HyperbeeError, KeyValue,
+    KeyValueData, Node, NodePath, SharedNode, Tree, MAX_KEYS,
 };
 
 /// After making changes to a tree, this function updates parent references all the way to the
@@ -107,7 +107,7 @@ impl Tree {
 
             let old_key_data = if matched.is_some() {
                 let (node, index) = &path[path.len() - 1];
-                Some(node.read().await.get_key_value(*index).await?)
+                Some(get_key_value(node, *index).await?)
             } else {
                 None
             };
@@ -124,7 +124,7 @@ impl Tree {
 
                 // If this is a replacemet but we have not replaced yet
                 // OR there is room on this node to insert the current key
-                let room_for_more_keys = cur_node.read().await.keys.len() < MAX_KEYS;
+                let room_for_more_keys = cur_node.read().unwrap().keys.len() < MAX_KEYS;
                 if matched.is_some() || room_for_more_keys {
                     trace!("room for more keys or key matched");
                     let stop = match matched.is_some() {
@@ -134,7 +134,7 @@ impl Tree {
 
                     cur_node
                         .write()
-                        .await
+                        .unwrap()
                         .insert(cur_key, children, cur_index..stop);
 
                     let child = changes.add_node(cur_node.clone());
@@ -152,10 +152,10 @@ impl Tree {
                 // No room in leaf for another key. So we split and continue.
                 cur_node
                     .write()
-                    .await
+                    .unwrap()
                     .insert(cur_key, children, cur_index..cur_index);
 
-                let (left, mid_key, right) = cur_node.write().await.split();
+                let (left, mid_key, right) = cur_node.write().unwrap().split();
 
                 children = vec![
                     changes.add_node(left.clone()),

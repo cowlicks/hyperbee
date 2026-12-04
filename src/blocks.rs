@@ -111,11 +111,11 @@ impl Blocks {
             ..
         } = changes;
         trace!("Adding changes with # nodes [{}]", nodes.len());
-        let reordered_nodes = reorder_nodes(seq, &nodes).await;
+        let reordered_nodes = reorder_nodes(seq, &nodes);
 
         let mut levels = vec![];
         for node in reordered_nodes {
-            levels.push(node.read().await.to_level())
+            levels.push(node.read().unwrap().to_level())
         }
 
         let index = YoloIndex { levels };
@@ -139,9 +139,9 @@ impl Blocks {
 /// Gets the references to the children for the provided `seq` from the given `node`.
 /// NB: we `.rev()` this because we're inserting these into a stack, and want children poped from
 /// the stack to be in order.
-async fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode, usize)> {
+fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode, usize)> {
     node.read()
-        .await
+        .unwrap()
         .children
         .children
         .read()
@@ -157,18 +157,18 @@ async fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode,
 /// To get the same on-disk binary data as JavaScript Hyperbee, we reorder the nodes.
 /// via a depth-first search.
 /// https://github.com/holepunchto/hyperbee/blob/e1b398f5afef707b73e62f575f2b166bcef1fa34/index.js#L237-L249
-async fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
+fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
     let root = &nodes[nodes.len() - 1];
     let mut child_stack = vec![];
     let mut out = vec![root.clone()];
 
-    child_stack.append(&mut take_children_with_seq(root, seq).await);
+    child_stack.append(&mut take_children_with_seq(root, seq));
 
     while let Some((node, child_index)) = child_stack.pop() {
         // Get the next child, update it's offset
 
         // The get the childs old offset, so we can get the node it points to
-        let old_offset = node.read().await.children.children.read().unwrap()[child_index].offset;
+        let old_offset = node.read().unwrap().children.children.read().unwrap()[child_index].offset;
         // The child's node is pushed into `out` so it's offset will be `out.len()`
         wchildren!(node)[child_index].offset = out.len() as u64;
 
@@ -176,7 +176,7 @@ async fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
         // Push the child's node into the output
         out.push(childs_node.clone());
         // stage the child's nodes children to be reordered
-        child_stack.append(&mut take_children_with_seq(&childs_node, seq).await);
+        child_stack.append(&mut take_children_with_seq(&childs_node, seq));
     }
     out
 }
@@ -192,7 +192,7 @@ fn make_node_vec<B: Buf>(buf: B, blocks: &Arc<Blocks>) -> Result<Vec<SharedNode>
             for i in (0..(level.children.len())).step_by(2) {
                 children.push(Child::new(level.children[i], level.children[i + 1]));
             }
-            Arc::new(RwLock::new(Node::new(keys, children, blocks.clone())))
+            Arc::new(sync::RwLock::new(Node::new(keys, children, blocks.clone())))
         })
         .collect())
 }

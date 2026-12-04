@@ -10,7 +10,7 @@ use crate::{
     messages::{header::Metadata, Header},
     nearest_node,
     traverse::{KeyDataResult, Traverse, TraverseConfig},
-    Node, Shared, PROTOCOL,
+    SharedNode, PROTOCOL,
 };
 use std::{
     fmt::Debug,
@@ -50,7 +50,7 @@ impl Tree {
     pub(crate) async fn get_root(
         &self,
         ensure_header: bool,
-    ) -> Result<Option<Shared<Node>>, HyperbeeError> {
+    ) -> Result<Option<SharedNode>, HyperbeeError> {
         let version = self.version();
         if version <= 1 {
             if version == 0 && ensure_header {
@@ -77,8 +77,7 @@ impl Tree {
             return Ok(0);
         };
 
-        let root = root.read().await;
-        root.height().await
+        crate::height(&root).await
     }
 
     /// Get the value corresponding to the provided `key` from the Hyperbee
@@ -94,7 +93,7 @@ impl Tree {
             let (node, key_index) = path
                 .last()
                 .expect("Since `matched` was true, there must be at least one node in `path`");
-            let kv = node.read().await.get_key_value(*key_index).await?;
+            let kv = crate::get_key_value(node, *key_index).await?;
             return Ok(Some((kv.seq, kv.value)));
         }
         Ok(None)
