@@ -33,9 +33,9 @@ impl Node {
     /// Split an overfilled node into two nodes and a a key.
     /// Returning: `(left_lower_node, middle_key, right_higher_node)`
     #[tracing::instrument(skip(self))]
-    async fn split(&mut self) -> (SharedNode, KeyValue, SharedNode) {
+    fn split(&mut self) -> (SharedNode, KeyValue, SharedNode) {
         let key_median_index = self.keys.len() >> 1;
-        let children_median_index = self.children.len().await >> 1;
+        let children_median_index = self.children.len() >> 1;
         trace!(
             "
     splitting at key index: {key_median_index}
@@ -47,7 +47,7 @@ impl Node {
             self.children
                 .children
                 .write()
-                .await
+                .unwrap()
                 .splice(0..children_median_index, vec![])
                 .collect(),
             self.blocks.clone(),
@@ -55,7 +55,7 @@ impl Node {
         let mid_key = self.keys.remove(0);
         let right = Node::new(
             std::mem::take(&mut self.keys),
-            self.children.children.write().await.drain(..).collect(),
+            self.children.children.write().unwrap().drain(..).collect(),
             self.blocks.clone(),
         );
         (
@@ -135,8 +135,7 @@ impl Tree {
                     cur_node
                         .write()
                         .await
-                        .insert(cur_key, children, cur_index..stop)
-                        .await;
+                        .insert(cur_key, children, cur_index..stop);
 
                     let child = changes.add_node(cur_node.clone());
                     if !path.is_empty() {
@@ -154,10 +153,9 @@ impl Tree {
                 cur_node
                     .write()
                     .await
-                    .insert(cur_key, children, cur_index..cur_index)
-                    .await;
+                    .insert(cur_key, children, cur_index..cur_index);
 
-                let (left, mid_key, right) = cur_node.write().await.split().await;
+                let (left, mid_key, right) = cur_node.write().await.split();
 
                 children = vec![
                     changes.add_node(left.clone()),

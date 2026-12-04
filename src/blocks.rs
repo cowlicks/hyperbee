@@ -115,7 +115,7 @@ impl Blocks {
 
         let mut levels = vec![];
         for node in reordered_nodes {
-            levels.push(node.read().await.to_level().await)
+            levels.push(node.read().await.to_level())
         }
 
         let index = YoloIndex { levels };
@@ -145,7 +145,7 @@ async fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode,
         .children
         .children
         .read()
-        .await
+        .unwrap()
         .iter()
         .enumerate()
         .filter(|(_i, c)| c.seq == seq)
@@ -168,7 +168,7 @@ async fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
         // Get the next child, update it's offset
 
         // The get the childs old offset, so we can get the node it points to
-        let old_offset = node.read().await.children.children.read().await[child_index].offset;
+        let old_offset = node.read().await.children.children.read().unwrap()[child_index].offset;
         // The child's node is pushed into `out` so it's offset will be `out.len()`
         wchildren!(node)[child_index].offset = out.len() as u64;
 

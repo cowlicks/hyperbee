@@ -48,7 +48,7 @@ fn interleave<T: Clone>(a: &[T], b: &[T]) -> Vec<T> {
 pub async fn check_node(node: SharedNode) {
     let (n_keys, n_children) = {
         let r_node = node.read().await;
-        (r_node.keys.len(), r_node.n_children().await)
+        (r_node.keys.len(), r_node.n_children())
     };
 
     if n_keys > MAX_KEYS {
@@ -117,7 +117,7 @@ pub async fn check_tree(hb: Tree) -> Result<Tree, Box<dyn std::error::Error>> {
 
     let (n_keys, n_children) = {
         let r_root = root.read().await;
-        (r_root.keys.len(), r_root.n_children().await)
+        (r_root.keys.len(), r_root.n_children())
     };
 
     if n_keys == 0 && n_children > 0 {

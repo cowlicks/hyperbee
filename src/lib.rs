@@ -109,19 +109,19 @@ impl Child {
 
 struct Children {
     blocks: Arc<Blocks>,
-    children: RwLock<Vec<Child>>,
+    children: std::sync::RwLock<Vec<Child>>,
 }
 
 impl Children {
     fn new(blocks: Arc<Blocks>, children: Vec<Child>) -> Self {
         Self {
             blocks,
-            children: RwLock::new(children),
+            children: std::sync::RwLock::new(children),
         }
     }
 
     #[tracing::instrument(skip(self, new_children))]
-    async fn insert(&self, index: usize, new_children: Vec<Child>) {
+    fn insert(&self, index: usize, new_children: Vec<Child>) {
         if new_children.is_empty() {
             trace!("no children to insert, do nothing");
             return;
@@ -138,14 +138,14 @@ impl Children {
         );
         self.children
             .write()
-            .await
+            .unwrap()
             .splice(index..(index + replace_split_child), new_children);
     }
 
     #[tracing::instrument(skip(self))]
     async fn get_child(&self, index: usize) -> Result<Shared<Node>, HyperbeeError> {
         let (seq, offset) = {
-            let child_ref = &self.children.read().await[index].clone();
+            let child_ref = &self.children.read().unwrap()[index].clone();
             (child_ref.seq, child_ref.offset)
         };
         let block = self.blocks.get(&seq, self.blocks.clone()).await?;
@@ -153,8 +153,8 @@ impl Children {
         Ok(node)
     }
 
-    async fn len(&self) -> usize {
-        self.children.read().await.len()
+    fn len(&self) -> usize {
+        self.children.read().unwrap().len()
     }
 }
 
@@ -175,7 +175,7 @@ impl Debug for Children {
 
 macro_rules! wchildren {
     ($node:expr) => {
-        $node.read().await.children.children.write().await
+        $node.read().await.children.children.write().unwrap()
     };
 }
 pub(crate) use wchildren;
@@ -196,25 +196,25 @@ impl Node {
         }
     }
 
-    pub async fn n_children(&self) -> usize {
-        self.children.len().await
+    pub fn n_children(&self) -> usize {
+        self.children.len()
     }
 
-    async fn is_leaf(&self) -> bool {
-        self.n_children().await == 0
+    fn is_leaf(&self) -> bool {
+        self.n_children() == 0
     }
 
     #[cfg(feature = "debug")]
     /// The number of children between this node and a leaf + 1
     pub async fn height(&self) -> Result<usize, HyperbeeError> {
-        if self.is_leaf().await {
+        if self.is_leaf() {
             Ok(1)
         } else {
             let mut out = 1;
             let mut cur_child = self.get_child(0).await?;
             loop {
                 out += 1;
-                if cur_child.read().await.n_children().await == 0 {
+                if cur_child.read().await.n_children() == 0 {
                     return Ok(out);
                 }
                 let next_child = cur_child.read().await.get_child(0).await?;
@@ -224,9 +224,9 @@ impl Node {
     }
 
     /// Serialize this node
-    async fn to_level(&self) -> yolo_index::Level {
+    fn to_level(&self) -> yolo_index::Level {
         let mut children = vec![];
-        for c in self.children.children.read().await.iter() {
+        for c in self.children.children.read().unwrap().iter() {
             children.push(c.seq);
             children.push(c.offset);
         }
@@ -265,10 +265,10 @@ impl Node {
 
     /// Insert a key and it's children into [`self`].
     #[tracing::instrument(skip(self, key_ref, children, range))]
-    async fn insert(&mut self, key_ref: KeyValue, children: Vec<Child>, range: Range<usize>) {
+    fn insert(&mut self, key_ref: KeyValue, children: Vec<Child>, range: Range<usize>) {
         trace!("inserting [{}] children", children.len());
         self.keys.splice(range.clone(), vec![key_ref]);
-        self.children.insert(range.start, children).await;
+        self.children.insert(range.start, children);
     }
 }
 
@@ -386,7 +386,7 @@ where
             out_path.push((current_node.clone(), child_index));
 
             // found match or reached leaf
-            if matched.is_some() || current_node.read().await.is_leaf().await {
+            if matched.is_some() || current_node.read().await.is_leaf() {
                 return Ok((matched, out_path));
             }
 

@@ -78,7 +78,7 @@ impl Side {
                 true => None,
                 false => Some(deficient_index - 1),
             },
-            Right => match deficient_index + 1 >= father.read().await.n_children().await {
+            Right => match deficient_index + 1 >= father.read().await.n_children() {
                 true => None,
                 false => Some(deficient_index + 1),
             },
@@ -106,7 +106,7 @@ impl Side {
     }
 
     async fn get_donor_child(&self, donor: SharedNode) -> Option<Child> {
-        if donor.read().await.is_leaf().await {
+        if donor.read().await.is_leaf() {
             return None;
         }
         Some(match self {
@@ -271,11 +271,9 @@ impl Side {
             .keys
             .splice(n_left_keys..n_left_keys, keys_to_add);
         // Move RHS children into LHS
-        let n_left_children = left.read().await.n_children().await;
-        wchildren!(left).splice(
-            n_left_children..n_left_children,
-            wchildren!(right).drain(..),
-        );
+        let right_children: Vec<Child> = wchildren!(right).drain(..).collect();
+        let n_left_children = left.read().await.n_children();
+        wchildren!(left).splice(n_left_children..n_left_children, right_children);
         // Replace new LHS child in the father
         info!("add merged nodes father changes: {left:#?}");
         let left_ref = changes.add_node(left.clone());
@@ -376,7 +374,7 @@ async fn repair(
         // so if we stop now, since this is the last commited change, it becomes the root
         if path.is_empty()
             && father_with_repaired_child.read().await.keys.is_empty()
-            && father_with_repaired_child.read().await.n_children().await == 1
+            && father_with_repaired_child.read().await.n_children() == 1
         {
             // get the ref of the new root, which is the ref to child 0 in the father
             info!("\nrepair removed all keys from root. Replacing root with it's child");
@@ -386,7 +384,7 @@ async fn repair(
                 .children
                 .children
                 .read()
-                .await[0]
+                .unwrap()[0]
                 .clone();
         }
 
@@ -444,7 +442,7 @@ impl Tree {
         // remove the key from the node
         cur_node.write().await.keys.remove(cur_index);
 
-        if cur_node.read().await.is_leaf().await {
+        if cur_node.read().await.is_leaf() {
             info!("deleted key from leaf");
             path.push((cur_node.clone(), cur_index));
         } else {

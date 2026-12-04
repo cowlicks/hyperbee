@@ -291,7 +291,7 @@ impl Traverse<'_> {
 async fn get_n_keys_and_children(node: SharedNode) -> (usize, usize) {
     (
         node.read().await.keys.len(),
-        node.read().await.n_children().await,
+        node.read().await.n_children(),
     )
 }
 
