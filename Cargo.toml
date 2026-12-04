@@ -38,7 +38,7 @@ hypercore_handshake = "0.6.0"
 libc = { version = "0.2.153", optional = true }
 prost = "0.12.1"
 thiserror = "1.0.50"
-tokio = { version = "1.34.0", features = ["macros", "rt", "sync"] }
+tokio = { version = "1.34.0", features = ["macros", "rt"] }
 tokio-stream = "0.1.14"
 tracing = "0.1.40"
 uniffi = { version = "0.26.1", features = ["cli", "tokio"], optional = true }
@@ -54,7 +54,7 @@ uniffi = { version = "0.26.1", features = ["build"], optional = true}
 
 [dev-dependencies]
 tracing-subscriber = "0.3.18"
-tokio = { version = "1.34.0", features = ["rt-multi-thread"] }
+tokio = { version = "1.34.0", features = ["rt-multi-thread", "sync"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 uint24le_framing = "0.2.0"
 async-recursion = "1.0.5"
