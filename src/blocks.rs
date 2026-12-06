@@ -6,7 +6,6 @@ use std::{
 
 use derive_builder::Builder;
 use hypercore::{AppendOutcome, Hypercore};
-use hypercore_handshake::CipherTrait;
 use prost::{bytes::Buf, DecodeError, Message};
 use tracing::trace;
 
@@ -38,11 +37,6 @@ impl Blocks {
     /// Get the underlying [`Hypercore`]
     pub fn core(&self) -> &Hypercore {
         &self.core
-    }
-
-    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
-        tokio::spawn(self.core.replicate(stream));
-        Ok(())
     }
 
     /// Get a BlockEntry for the given `seq`, waiting for the block if it is not stored locally

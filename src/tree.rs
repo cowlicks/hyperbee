@@ -1,7 +1,6 @@
 use derive_builder::Builder;
 use futures_lite::{Stream, StreamExt};
 use hypercore::{AppendOutcome, Hypercore, HypercoreBuilder, Storage};
-use hypercore_handshake::CipherTrait;
 use prost::Message;
 
 use crate::{
@@ -28,11 +27,6 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// add replication stream
-    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
-        self.blocks.add_stream(stream)
-    }
-
     /// Get the underlying [`Hypercore`]
     pub fn core(&self) -> &Hypercore {
         self.blocks.core()

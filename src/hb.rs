@@ -3,7 +3,6 @@ use std::{fmt::Debug, path::Path, sync::Arc};
 use derive_builder::Builder;
 use futures_lite::Stream;
 use hypercore::{AppendOutcome, Hypercore};
-use hypercore_handshake::CipherTrait;
 
 use crate::{
     error::HyperbeeError,
@@ -31,13 +30,11 @@ pub struct Hyperbee {
 }
 
 impl Hyperbee {
-    /// Get the underlying [`Hypercore`]
+    /// Get the underlying [`Hypercore`]. To replicate the bee, replicate its core:
+    /// `bee.core().replicate(stream)`, then poll the returned
+    /// [`Replicator`](hypercore::replication::Replicator).
     pub fn core(&self) -> &Hypercore {
         self.tree.core()
-    }
-    /// add replication stream
-    pub fn add_stream(&self, stream: impl CipherTrait + 'static) -> Result<(), HyperbeeError> {
-        self.tree.add_stream(stream)
     }
 
     /// The number of blocks in the hypercore.

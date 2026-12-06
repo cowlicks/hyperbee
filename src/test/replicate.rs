@@ -1,9 +1,11 @@
 use std::time::Duration;
 
-use hypercore::{Hypercore, HypercoreBuilder, PartialKeypair, Storage};
-use hypercore_handshake::{
-    state_machine::{hc_specific::generate_keypair, SecStream},
-    Cipher, CipherTrait,
+use hypercore::{
+    hypercore_handshake::{
+        state_machine::{hc_specific::generate_keypair, SecStream},
+        Cipher, CipherTrait,
+    },
+    Hypercore, HypercoreBuilder, PartialKeypair, Storage,
 };
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use uint24le_framing::Uint24LELengthPrefixedFraming;
@@ -71,8 +73,9 @@ async fn hello_world() -> Result<(), Box<dyn std::error::Error>> {
     let (a_to_b, b_to_a) = create_connected_streams();
     let writer_bee = Hyperbee::from_hypercore(writer_core)?;
     let reader_bee = Hyperbee::from_hypercore(reader_core)?;
-    writer_bee.add_stream(a_to_b)?;
-    reader_bee.add_stream(b_to_a)?;
+    // Spawned only because this test has no loop of its own to poll the replicators from.
+    let _writer_replicator = tokio::spawn(writer_bee.core().replicate(a_to_b));
+    let _reader_replicator = tokio::spawn(reader_bee.core().replicate(b_to_a));
 
     writer_bee.put(b"hello", Some(b"world")).await?;
     assert_gets!(reader_bee, b"hello", b"world");
