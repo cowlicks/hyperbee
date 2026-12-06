@@ -12,14 +12,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - CI checks for pull requests
-- Enable basic replication
+- `Hyperbee::core` returns a reference to the underlying `Hypercore`. Replicate a bee through it:
+  `bee.core().replicate(stream)`, polling the returned `Replicator` yourself.
+- `Hyperbee` implements `Clone`. Clones are cheap and share the same tree and `Hypercore`, so a clone can be moved into a future that doesn't borrow the original.
 
 ### Changed
 
+- `hypercore` bumped to `0.17.0-alpha.2`, which uses `hypercore_handshake` 0.7.
+- `Hyperbee::version` is no longer `async`. Remove the `.await` from calls to them.
+- Hyperbee no longer uses async locks internally. `Tree`, `Blocks`, block entries and the FFI wrappers have no lock, and tree nodes and the block cache use sync locks that are never held across an `.await`. A block fetch that waits on the network no longer blocks other operations on the same node.
+- FFI: `Hyperbee.version()` and `Hyperbee.sub()` are no longer async. Remove the `await` from calls to them.
 - `TraverseConfig::in_bounds` takes a slice instead of a `&Vec` now.
 - Bumped upstream dependencies.
+- No longer depends on `hypercore_handshake` directly; use hypercore's re-export,
+  `hypercore::hypercore_handshake`.
 - Fixed broken python tests. FFI requires tokio now.
 - Work around some broken python & FFI tests
+- Reading a block that is not stored locally now waits for replication to deliver it, as in JS, instead of failing with `NoBlockAtSeqError`. Uses hypercore 0.17.0-alpha.2's waiting `Hypercore::get`.
+- `Hyperbee::from_hypercore` takes anything that converts into a `Hypercore`.
+- Traversal streams are `Send`, so they can be moved across threads.
+
+### Fixed
+
+- Traversing an empty bee (one with no root yet) failed with `NoRootError`. It now yields an
+  empty stream, as `get` on an empty bee returns `None`.
 
 ### Removed
 

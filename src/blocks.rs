@@ -1,20 +1,18 @@
-use std::{collections::BTreeMap, fmt::Debug, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt::Debug,
+    sync::{self, Arc},
+};
 
 use derive_builder::Builder;
-use futures_lite::{AsyncRead, AsyncWrite};
-use hypercore::{
-    replication::{CoreInfo, CoreMethods},
-    AppendOutcome,
-};
+use hypercore::{AppendOutcome, Hypercore};
 use prost::{bytes::Buf, DecodeError, Message};
-use replicator::ReplicatingCore;
-use tokio::sync::RwLock;
 use tracing::trace;
 
 use crate::{
     changes::Changes,
     messages::{Node as NodeSchema, YoloIndex},
-    wchildren, Child, HyperbeeError, KeyValue, Node, Shared, SharedNode,
+    Child, HyperbeeError, KeyValue, Node, SharedNode,
 };
 
 #[derive(Builder, Debug)]
@@ -23,72 +21,64 @@ use crate::{
 pub struct Blocks {
     #[builder(default)]
     // TODO make the cache smarter. Allow setting max size and strategy
-    cache: Shared<BTreeMap<u64, Shared<BlockEntry>>>,
+    cache: Arc<sync::RwLock<BTreeMap<u64, Arc<BlockEntry>>>>,
     #[builder(setter(custom))]
-    core: ReplicatingCore,
+    core: Hypercore,
 }
 
 impl BlocksBuilder {
-    pub fn core<T: Into<ReplicatingCore>>(mut self, core: T) -> Self {
+    pub fn core<T: Into<Hypercore>>(mut self, core: T) -> Self {
         self.core = Some(core.into());
         self
     }
 }
 
 impl Blocks {
-    pub async fn add_stream<S: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static>(
-        &self,
-        stream: S,
-        is_initiator: bool,
-    ) -> Result<(), HyperbeeError> {
-        self.core.add_stream(stream, is_initiator).await;
-        Ok(())
+    /// Get the underlying [`Hypercore`]
+    pub fn core(&self) -> &Hypercore {
+        &self.core
     }
 
-    /// Get a BlockEntry for the given `seq`
+    /// Get a BlockEntry for the given `seq`, waiting for the block if it is not stored locally
+    /// (hypercore's `get` waits for replication, like JS). On a reader with no peer that has the
+    /// block, this waits indefinitely.
     /// # Errors
-    /// when the provided `seq` is not in the Hypercore
     /// when the data in the Hypercore block cannot be decoded
-    #[tracing::instrument(skip(self, blocks))]
-    pub async fn get(
-        &self,
-        seq: &u64,
-        blocks: Shared<Self>,
-    ) -> Result<Shared<BlockEntry>, HyperbeeError> {
-        if let Some(block) = self.get_from_cache(seq).await {
+    #[tracing::instrument(skip(self))]
+    pub async fn get(self: &Arc<Self>, seq: u64) -> Result<Arc<BlockEntry>, HyperbeeError> {
+        if let Some(block) = self.get_from_cache(seq) {
             trace!("from cache");
             Ok(block)
         } else {
             trace!("from Hypercore");
             let block_entry = self
-                .get_from_core(seq, blocks)
+                .get_from_core(seq)
                 .await?
-                .ok_or(HyperbeeError::NoBlockAtSeqError(*seq))?;
-            let block_entry = Arc::new(RwLock::new(block_entry));
-            self.cache.write().await.insert(*seq, block_entry.clone());
+                .ok_or(HyperbeeError::NoBlockAtSeqError(seq))?;
+            let block_entry = Arc::new(block_entry);
+            self.cache.write().unwrap().insert(seq, block_entry.clone());
             Ok(block_entry)
         }
     }
-    async fn get_from_cache(&self, seq: &u64) -> Option<Shared<BlockEntry>> {
-        self.cache.read().await.get(seq).cloned()
+    fn get_from_cache(&self, seq: u64) -> Option<Arc<BlockEntry>> {
+        self.cache.read().unwrap().get(&seq).cloned()
     }
 
     async fn get_from_core(
-        &self,
-        seq: &u64,
-        blocks: Shared<Self>,
+        self: &Arc<Self>,
+        seq: u64,
     ) -> Result<Option<BlockEntry>, HyperbeeError> {
-        match self.core.get(*seq).await? {
+        match self.core.get(seq).await? {
             Some(core_block) => {
                 let node = NodeSchema::decode(&core_block[..])?;
-                Ok(Some(BlockEntry::new(node, blocks)?))
+                Ok(Some(BlockEntry::new(node, self)?))
             }
             None => Ok(None),
         }
     }
 
-    pub async fn info(&self) -> hypercore::Info {
-        self.core.info().await
+    pub fn info(&self) -> hypercore::Info {
+        self.core.info()
     }
 
     pub async fn append(&self, value: &[u8]) -> Result<AppendOutcome, HyperbeeError> {
@@ -106,11 +96,11 @@ impl Blocks {
             ..
         } = changes;
         trace!("Adding changes with # nodes [{}]", nodes.len());
-        let reordered_nodes = reorder_nodes(seq, &nodes).await;
+        let reordered_nodes = reorder_nodes(seq, &nodes);
 
         let mut levels = vec![];
         for node in reordered_nodes {
-            levels.push(node.read().await.to_level().await)
+            levels.push(node.read().unwrap().to_level())
         }
 
         let index = YoloIndex { levels };
@@ -134,13 +124,10 @@ impl Blocks {
 /// Gets the references to the children for the provided `seq` from the given `node`.
 /// NB: we `.rev()` this because we're inserting these into a stack, and want children poped from
 /// the stack to be in order.
-async fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode, usize)> {
+fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode, usize)> {
     node.read()
-        .await
+        .unwrap()
         .children
-        .children
-        .read()
-        .await
         .iter()
         .enumerate()
         .filter(|(_i, c)| c.seq == seq)
@@ -152,32 +139,32 @@ async fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode,
 /// To get the same on-disk binary data as JavaScript Hyperbee, we reorder the nodes.
 /// via a depth-first search.
 /// https://github.com/holepunchto/hyperbee/blob/e1b398f5afef707b73e62f575f2b166bcef1fa34/index.js#L237-L249
-async fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
+fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
     let root = &nodes[nodes.len() - 1];
     let mut child_stack = vec![];
     let mut out = vec![root.clone()];
 
-    child_stack.append(&mut take_children_with_seq(root, seq).await);
+    child_stack.append(&mut take_children_with_seq(root, seq));
 
     while let Some((node, child_index)) = child_stack.pop() {
         // Get the next child, update it's offset
 
         // The get the childs old offset, so we can get the node it points to
-        let old_offset = node.read().await.children.children.read().await[child_index].offset;
+        let old_offset = node.read().unwrap().children[child_index].offset;
         // The child's node is pushed into `out` so it's offset will be `out.len()`
-        wchildren!(node)[child_index].offset = out.len() as u64;
+        node.write().unwrap().children[child_index].offset = out.len() as u64;
 
         let childs_node = nodes[old_offset as usize].clone();
         // Push the child's node into the output
         out.push(childs_node.clone());
         // stage the child's nodes children to be reordered
-        child_stack.append(&mut take_children_with_seq(&childs_node, seq).await);
+        child_stack.append(&mut take_children_with_seq(&childs_node, seq));
     }
     out
 }
 
 /// Deserialize bytes from a Hypercore block into [`Node`]s.
-fn make_node_vec<B: Buf>(buf: B, blocks: Shared<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
+fn make_node_vec<B: Buf>(buf: B, blocks: &Arc<Blocks>) -> Result<Vec<SharedNode>, DecodeError> {
     Ok(YoloIndex::decode(buf)?
         .levels
         .iter()
@@ -187,7 +174,7 @@ fn make_node_vec<B: Buf>(buf: B, blocks: Shared<Blocks>) -> Result<Vec<SharedNod
             for i in (0..(level.children.len())).step_by(2) {
                 children.push(Child::new(level.children[i], level.children[i + 1]));
             }
-            Arc::new(RwLock::new(Node::new(keys, children, blocks.clone())))
+            Arc::new(sync::RwLock::new(Node::new(keys, children, blocks.clone())))
         })
         .collect())
 }
@@ -204,7 +191,7 @@ pub(crate) struct BlockEntry {
 }
 
 impl BlockEntry {
-    fn new(entry: NodeSchema, blocks: Shared<Blocks>) -> Result<Self, HyperbeeError> {
+    fn new(entry: NodeSchema, blocks: &Arc<Blocks>) -> Result<Self, HyperbeeError> {
         Ok(BlockEntry {
             nodes: make_node_vec(&entry.index[..], blocks)?,
             key: entry.key,

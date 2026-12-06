@@ -1,9 +1,6 @@
-use std::sync::Arc;
-use tokio::sync::RwLock;
-
 use crate::{
     prefixed::{Prefixed as RustPrefixed, PrefixedConfig as RustPrefixedConfig},
-    Hyperbee as RustHyperbee, HyperbeeError, Shared,
+    Hyperbee as RustHyperbee, HyperbeeError,
 };
 
 #[derive(Debug, uniffi::Record)]
@@ -36,7 +33,7 @@ impl Putten {
 /// iterators](Hyperbee::traverse), and ["sub" B-Trees](Hyperbee::sub) for grouping related data.
 #[derive(Debug, uniffi::Object)]
 struct Hyperbee {
-    rust_hyperbee: Shared<RustHyperbee>,
+    rust_hyperbee: RustHyperbee,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -45,16 +42,14 @@ impl Hyperbee {
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
-    pub async fn version(&self) -> u64 {
-        self.rust_hyperbee.read().await.version().await
+    pub fn version(&self) -> u64 {
+        self.rust_hyperbee.version()
     }
 
     /// Get the value corresponding to the provided `key` from the Hyperbee
     async fn get(&self, key: &[u8]) -> Result<Option<Gotten>, HyperbeeError> {
         Ok(self
             .rust_hyperbee
-            .read()
-            .await
             .get(key)
             .await?
             .map(|(seq, value)| Gotten::new(seq, value)))
@@ -64,29 +59,23 @@ impl Hyperbee {
     /// Returs the `seq` of the new key, and `Option<u64>` which contains the `seq` of the old key
     /// if it was replaced.
     async fn put(&self, key: &[u8], value: Option<Vec<u8>>) -> Result<Putten, HyperbeeError> {
-        let (old_seq, new_seq) = self
-            .rust_hyperbee
-            .read()
-            .await
-            .put(key, value.as_deref())
-            .await?;
+        let (old_seq, new_seq) = self.rust_hyperbee.put(key, value.as_deref()).await?;
         Ok(Putten::new(old_seq, new_seq))
     }
 
     /// Delete the given key from the tree.
     /// Returns the `seq` from the key if it was deleted.
     async fn delete(&self, key: &[u8]) -> Result<Option<u64>, HyperbeeError> {
-        self.rust_hyperbee.read().await.del(key).await
+        self.rust_hyperbee.del(key).await
     }
 
     /// Create a new tree with all it's operation's prefixed by the provided `prefix`.
     /// Requires a config object to define the seperator between the prefix and the key.
     /// Create the config with [`default_sub_config`]. This provides gives a NULL bytes seperator,
     /// which is the same value as the Holepunch JavaScript library.
-    async fn sub(&self, prefix: &[u8], config: RustPrefixedConfig) -> Prefixed {
-        let rust_prefixed = self.rust_hyperbee.read().await.sub(prefix, config);
+    fn sub(&self, prefix: &[u8], config: RustPrefixedConfig) -> Prefixed {
         Prefixed {
-            rust_prefixed: Arc::new(RwLock::new(rust_prefixed)),
+            rust_prefixed: self.rust_hyperbee.sub(prefix, config),
         }
     }
 }
@@ -95,23 +84,19 @@ impl Hyperbee {
 #[uniffi::export]
 async fn hyperbee_from_ram() -> Result<Hyperbee, HyperbeeError> {
     let rust_hyperbee = RustHyperbee::from_ram().await?;
-    Ok(Hyperbee {
-        rust_hyperbee: Arc::new(RwLock::new(rust_hyperbee)),
-    })
+    Ok(Hyperbee { rust_hyperbee })
 }
 
 /// Helper for creating a Hyperbee from the provided path to a storage directory
 #[uniffi::export(async_runtime = "tokio")]
 async fn hyperbee_from_storage_dir(path_to_storage_dir: &str) -> Result<Hyperbee, HyperbeeError> {
     let rust_hyperbee = RustHyperbee::from_storage_dir(path_to_storage_dir).await?;
-    Ok(Hyperbee {
-        rust_hyperbee: Arc::new(RwLock::new(rust_hyperbee)),
-    })
+    Ok(Hyperbee { rust_hyperbee })
 }
 
 #[derive(Debug, uniffi::Object)]
 struct Prefixed {
-    rust_prefixed: Shared<RustPrefixed>,
+    rust_prefixed: RustPrefixed,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -120,8 +105,6 @@ impl Prefixed {
     async fn get(&self, key: &[u8]) -> Result<Option<Gotten>, HyperbeeError> {
         Ok(self
             .rust_prefixed
-            .read()
-            .await
             .get(key)
             .await?
             .map(|(seq, value)| Gotten::new(seq, value)))
@@ -129,18 +112,13 @@ impl Prefixed {
 
     /// Insert the value into the tree with the provided key plus this [`Prefixed`]'s instance's `prefix`
     async fn put(&self, key: &[u8], value: Option<Vec<u8>>) -> Result<Putten, HyperbeeError> {
-        let (old_seq, new_seq) = self
-            .rust_prefixed
-            .read()
-            .await
-            .put(key, value.as_deref())
-            .await?;
+        let (old_seq, new_seq) = self.rust_prefixed.put(key, value.as_deref()).await?;
         Ok(Putten::new(old_seq, new_seq))
     }
 
     /// Insert the provided key and it's value. Key is is Prefixed by this [`Prefixed`]'s instance's `prefix`
     async fn delete(&self, key: &[u8]) -> Result<Option<u64>, HyperbeeError> {
-        self.rust_prefixed.read().await.del(key).await
+        self.rust_prefixed.del(key).await
     }
 }
 

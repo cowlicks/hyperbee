@@ -1,21 +1,17 @@
 use std::sync::Arc;
 
-use tokio::sync::RwLock;
+use std::sync::RwLock;
 use tracing::trace;
 
 use crate::{
-    changes::Changes, nearest_node, wchildren, Child, HyperbeeError, KeyValue, KeyValueData, Node,
-    NodePath, SharedNode, Tree, MAX_KEYS,
+    changes::Changes, get_key_value, nearest_node, Child, HyperbeeError, KeyValue, KeyValueData,
+    Node, NodePath, SharedNode, Tree, MAX_KEYS,
 };
 
 /// After making changes to a tree, this function updates parent references all the way to the
 /// root.
 #[tracing::instrument(skip(changes, path))]
-pub async fn propagate_changes_up_tree(
-    changes: &mut Changes,
-    mut path: NodePath,
-    new_child: Child,
-) {
+pub fn propagate_changes_up_tree(changes: &mut Changes, mut path: NodePath, new_child: Child) {
     let mut cur_child = new_child;
     loop {
         // this should add children to node
@@ -24,7 +20,7 @@ pub async fn propagate_changes_up_tree(
             None => break,
             Some(x) => x,
         };
-        wchildren!(node)[index] = cur_child;
+        node.write().unwrap().children[index] = cur_child;
         cur_child = changes.add_node(node);
     }
 }
@@ -33,9 +29,9 @@ impl Node {
     /// Split an overfilled node into two nodes and a a key.
     /// Returning: `(left_lower_node, middle_key, right_higher_node)`
     #[tracing::instrument(skip(self))]
-    async fn split(&mut self) -> (SharedNode, KeyValue, SharedNode) {
+    fn split(&mut self) -> (SharedNode, KeyValue, SharedNode) {
         let key_median_index = self.keys.len() >> 1;
-        let children_median_index = self.children.len().await >> 1;
+        let children_median_index = self.children.len() >> 1;
         trace!(
             "
     splitting at key index: {key_median_index}
@@ -45,17 +41,14 @@ impl Node {
         let left = Node::new(
             self.keys.splice(0..key_median_index, vec![]).collect(),
             self.children
-                .children
-                .write()
-                .await
                 .splice(0..children_median_index, vec![])
                 .collect(),
             self.blocks.clone(),
         );
         let mid_key = self.keys.remove(0);
         let right = Node::new(
-            self.keys.drain(..).collect(),
-            self.children.children.write().await.drain(..).collect(),
+            std::mem::take(&mut self.keys),
+            std::mem::take(&mut self.children),
             self.blocks.clone(),
         );
         (
@@ -80,7 +73,7 @@ impl Tree {
         // NB: do this before we call `version` because it can add the header block
         let maybe_root = self.get_root(true).await?;
 
-        let seq = self.version().await;
+        let seq = self.version();
         let mut changes: Changes = Changes::new(seq, key, value);
         let mut cur_key = KeyValue::new(seq);
         let mut children: Vec<Child> = vec![];
@@ -107,7 +100,7 @@ impl Tree {
 
             let old_key_data = if matched.is_some() {
                 let (node, index) = &path[path.len() - 1];
-                Some(node.read().await.get_key_value(*index).await?)
+                Some(get_key_value(node, *index).await?)
             } else {
                 None
             };
@@ -124,7 +117,7 @@ impl Tree {
 
                 // If this is a replacemet but we have not replaced yet
                 // OR there is room on this node to insert the current key
-                let room_for_more_keys = cur_node.read().await.keys.len() < MAX_KEYS;
+                let room_for_more_keys = cur_node.read().unwrap().keys.len() < MAX_KEYS;
                 if matched.is_some() || room_for_more_keys {
                     trace!("room for more keys or key matched");
                     let stop = match matched.is_some() {
@@ -134,30 +127,28 @@ impl Tree {
 
                     cur_node
                         .write()
-                        .await
-                        .insert(cur_key, children, cur_index..stop)
-                        .await;
+                        .unwrap()
+                        .insert(cur_key, children, cur_index..stop);
 
                     let child = changes.add_node(cur_node.clone());
                     if !path.is_empty() {
                         trace!("inserted into some child");
-                        propagate_changes_up_tree(&mut changes, path, child).await;
-                        let _ = self.blocks.read().await.add_changes(changes).await?;
+                        propagate_changes_up_tree(&mut changes, path, child);
+                        let _ = self.blocks.add_changes(changes).await?;
                         return Ok((matched, Some(seq)));
                     };
 
-                    let _ = self.blocks.read().await.add_changes(changes).await?;
+                    let _ = self.blocks.add_changes(changes).await?;
                     return Ok((matched, Some(seq)));
                 }
 
                 // No room in leaf for another key. So we split and continue.
                 cur_node
                     .write()
-                    .await
-                    .insert(cur_key, children, cur_index..cur_index)
-                    .await;
+                    .unwrap()
+                    .insert(cur_key, children, cur_index..cur_index);
 
-                let (left, mid_key, right) = cur_node.write().await.split().await;
+                let (left, mid_key, right) = cur_node.write().unwrap().split();
 
                 children = vec![
                     changes.add_node(left.clone()),
@@ -182,7 +173,7 @@ impl Tree {
         // create a new root
         // put chlidren in node_schema then put the below thing
         changes.add_node(new_root);
-        let _ = self.blocks.read().await.add_changes(changes).await?;
+        let _ = self.blocks.add_changes(changes).await?;
 
         Ok((matched, Some(seq)))
     }
@@ -241,7 +232,7 @@ mod test {
         let (None, first_seq) = hb.put(b"a", None).await? else {
             panic!("should be None")
         };
-        assert_eq!(first_seq, hb.version().await - 1);
+        assert_eq!(first_seq, hb.version() - 1);
 
         let (Some(old_seq), _second_seq) = hb.put(b"a", None).await? else {
             panic!("should be Some")
@@ -311,13 +302,13 @@ mod test {
 
     #[tokio::test]
     async fn multi_put() -> Result<(), Box<dyn std::error::Error>> {
-        let mut hb = Tree::from_ram().await?;
+        let hb = Tree::from_ram().await?;
         for i in 0..100 {
             let is = i.to_string();
             let key = is.clone().as_bytes().to_vec();
             let val = Some(key.clone());
             hb.put(&key, val.as_deref()).await?;
-            hb = check_tree(hb).await?;
+            check_tree(&hb).await?;
 
             for j in 0..(i + 1) {
                 let js = j.to_string();
@@ -333,7 +324,7 @@ mod test {
     #[tokio::test]
     async fn shuffled_put() -> Result<(), Box<dyn std::error::Error>> {
         let rand = Rand::default();
-        let mut hb = Tree::from_ram().await?;
+        let hb = Tree::from_ram().await?;
 
         let keys: Vec<Vec<u8>> = (0..100).map(i32_key_vec).collect();
         let keys = rand.shuffle(keys);
@@ -351,7 +342,7 @@ mod test {
                 assert_eq!(res.1, val);
             }
 
-            hb = check_tree(hb).await?;
+            check_tree(&hb).await?;
         }
         Ok(())
     }

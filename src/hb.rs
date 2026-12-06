@@ -1,9 +1,8 @@
 use std::{fmt::Debug, path::Path, sync::Arc};
 
 use derive_builder::Builder;
-use futures_lite::{AsyncRead, AsyncWrite, Stream};
-use hypercore::{replication::SharedCore, AppendOutcome};
-use tokio::sync::RwLock;
+use futures_lite::Stream;
+use hypercore::{AppendOutcome, Hypercore};
 
 use crate::{
     error::HyperbeeError,
@@ -11,7 +10,7 @@ use crate::{
     prefixed::{Prefixed, PrefixedConfig},
     traverse::{KeyDataResult, TraverseConfig},
     tree::Tree,
-    KeyValueData, Shared,
+    KeyValueData,
 };
 
 /// An append only B-Tree built on [`Hypercore`](hypercore::Hypercore).
@@ -20,32 +19,30 @@ use crate::{
 /// [getting](Hyperbee::get), and [deleting](Hyperbee::del) key-value pair. As well as creating
 /// [sorted iterators](Hyperbee::traverse), and ["sub" B-Trees](Hyperbee::sub) for grouping related
 /// data.
-#[derive(Debug, Builder)]
+///
+/// Cloning is cheap: clones share the same tree and [`Hypercore`](hypercore::Hypercore). Use a
+/// clone to get a future that doesn't borrow the original, e.g. to store it alongside other work:
+/// `let hb = hb.clone(); async move { hb.get(&key).await }`.
+#[derive(Debug, Clone, Builder)]
 #[builder(pattern = "owned", derive(Debug))]
 pub struct Hyperbee {
-    tree: Shared<Tree>,
+    tree: Arc<Tree>,
 }
 
 impl Hyperbee {
-    /// add replication stream
-    pub async fn add_stream<S: AsyncRead + AsyncWrite + Send + Sync + Unpin + 'static>(
-        &self,
-        stream: S,
-        is_initiator: bool,
-    ) -> Result<(), HyperbeeError> {
-        self.tree
-            .read()
-            .await
-            .add_stream(stream, is_initiator)
-            .await
+    /// Get the underlying [`Hypercore`]. To replicate the bee, replicate its core:
+    /// `bee.core().replicate(stream)`, then poll the returned
+    /// [`Replicator`](hypercore::replication::Replicator).
+    pub fn core(&self) -> &Hypercore {
+        self.tree.core()
     }
 
     /// The number of blocks in the hypercore.
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
-    pub async fn version(&self) -> u64 {
-        self.tree.read().await.version().await
+    pub fn version(&self) -> u64 {
+        self.tree.version()
     }
 
     /// Create the header for the Hyperbee. This must be done before writing anything else to the
@@ -54,26 +51,26 @@ impl Hyperbee {
         &self,
         metadata: Option<Metadata>,
     ) -> Result<AppendOutcome, HyperbeeError> {
-        self.tree.read().await.create_header(metadata).await
+        self.tree.create_header(metadata).await
     }
 
     #[cfg(feature = "debug")]
     /// The number of levels in the tree
     pub async fn height(&self) -> Result<usize, HyperbeeError> {
-        self.tree.read().await.height().await
+        self.tree.height().await
     }
 
     #[cfg(feature = "debug")]
     /// Returs a string representing the structure of the tree showing the keys in each node
     pub async fn print(&self) -> Result<String, HyperbeeError> {
-        self.tree.read().await.print().await
+        self.tree.print().await
     }
 
     /// Get the value corresponding to the provided `key` from the Hyperbee
     /// # Errors
     /// When `Hyperbee.get_root` fails
     pub async fn get(&self, key: &[u8]) -> Result<Option<(u64, Option<Vec<u8>>)>, HyperbeeError> {
-        self.tree.read().await.get(key).await
+        self.tree.get(key).await
     }
 
     /// Insert the given key and value into the tree
@@ -85,7 +82,7 @@ impl Hyperbee {
         key: &[u8],
         value: Option<&[u8]>,
     ) -> Result<(Option<u64>, u64), HyperbeeError> {
-        self.tree.read().await.put(key, value).await
+        self.tree.put(key, value).await
     }
 
     /// Like [`Hyperbee::put`] but takes a `compare_and_swap` function.
@@ -98,17 +95,13 @@ impl Hyperbee {
         value: Option<&[u8]>,
         cas: impl FnOnce(Option<&KeyValueData>, &KeyValueData) -> bool,
     ) -> Result<(Option<u64>, Option<u64>), HyperbeeError> {
-        self.tree
-            .read()
-            .await
-            .put_compare_and_swap(key, value, cas)
-            .await
+        self.tree.put_compare_and_swap(key, value, cas).await
     }
 
     /// Delete the given key from the tree.
     /// Returns the `seq` from the key if it was deleted.
     pub async fn del(&self, key: &[u8]) -> Result<Option<u64>, HyperbeeError> {
-        self.tree.read().await.del(key).await
+        self.tree.del(key).await
     }
 
     /// Like [`Hyperbee::del`] but takes a `compare_and_swap` function.
@@ -121,7 +114,7 @@ impl Hyperbee {
         key: &[u8],
         cas: impl FnOnce(&KeyValueData) -> bool,
     ) -> Result<Option<(bool, u64)>, HyperbeeError> {
-        self.tree.read().await.del_compare_and_swap(key, cas).await
+        self.tree.del_compare_and_swap(key, cas).await
     }
 
     /// Create a new tree with all it's operation's prefixed by the provided `prefix`.
@@ -133,8 +126,8 @@ impl Hyperbee {
     pub async fn traverse<'a>(
         &self,
         conf: TraverseConfig,
-    ) -> Result<impl Stream<Item = KeyDataResult> + 'a, HyperbeeError> {
-        self.tree.read().await.traverse(conf).await
+    ) -> Result<impl Stream<Item = KeyDataResult> + Send + 'a, HyperbeeError> {
+        self.tree.traverse(conf).await
     }
 
     /// Create a [`Hyperbee`] from a storage directory
@@ -157,13 +150,11 @@ impl Hyperbee {
     }
 
     /// Helper for creating a [`Hyperbee`] from a [`hypercore::Hypercore`]
-    pub fn from_hypercore<T: Into<SharedCore>>(hypercore: T) -> Result<Self, HyperbeeError> {
+    pub fn from_hypercore<T: Into<Hypercore>>(hypercore: T) -> Result<Self, HyperbeeError> {
         Self::from_tree(Tree::from_hypercore(hypercore)?)
     }
 
     fn from_tree(tree: Tree) -> Result<Self, HyperbeeError> {
-        Ok(HyperbeeBuilder::default()
-            .tree(Arc::new(RwLock::new(tree)))
-            .build()?)
+        Ok(HyperbeeBuilder::default().tree(Arc::new(tree)).build()?)
     }
 }

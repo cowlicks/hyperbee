@@ -11,9 +11,12 @@ use derive_builder::Builder;
 use futures_lite::{future::FutureExt, StreamExt};
 use tokio_stream::Stream;
 
-use crate::{get_index_of_key, keys::InfiniteKeys, HyperbeeError, KeyValueData, SharedNode};
+use crate::{
+    get_child, get_index_of_key, get_key_value, keys::InfiniteKeys, HyperbeeError, KeyValueData,
+    SharedNode,
+};
 
-type PinnedFut<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+type PinnedFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Value yielded from the [`Stream`] created by traverse methods
 pub type KeyDataResult = Result<KeyValueData, HyperbeeError>;
@@ -26,8 +29,8 @@ pub enum LimitValue {
     Finite(Vec<u8>),
     Infinite(InfiniteKeys),
 }
-use InfiniteKeys::*;
-use LimitValue::*;
+use InfiniteKeys::{Negative, Positive};
+use LimitValue::{Finite, Infinite};
 
 impl From<usize> for LimitValue {
     fn from(value: usize) -> Self {
@@ -143,7 +146,7 @@ async fn make_child_key_index_iter(
     node: SharedNode,
     n_keys: usize,
     n_children: usize,
-) -> Result<Box<dyn DoubleEndedIterator<Item = usize>>, HyperbeeError> {
+) -> Result<Box<dyn DoubleEndedIterator<Item = usize> + Send>, HyperbeeError> {
     let is_leaf = n_children == 0;
     let step_by = if is_leaf { 2 } else { 1 };
 
@@ -247,8 +250,7 @@ pub(crate) struct Traverse<'a> {
     config: TraverseConfig,
     /// The current node
     root: SharedNode,
-    /// Option holding (number_of_keys, number_of_children) for this node
-    n_keys_and_children_fut: Option<PinnedFut<'a, (usize, usize)>>,
+    /// (number_of_keys, number_of_children) for this node, read once when the traversal reaches it
     n_keys_and_children: Option<(usize, usize)>,
 
     /// Iterator over this node's keys and children.
@@ -256,9 +258,10 @@ pub(crate) struct Traverse<'a> {
     /// The index to the current key/child within the keys/children is geven by `i >> 1`.
     /// Leaf nodes get an iterator that on yields odd values.
     #[allow(clippy::type_complexity)]
-    iter_fut:
-        Option<PinnedFut<'a, Result<Box<dyn DoubleEndedIterator<Item = usize>>, HyperbeeError>>>,
-    iter: Option<Pin<Box<dyn DoubleEndedIterator<Item = usize> + Unpin>>>,
+    iter_fut: Option<
+        PinnedFut<'a, Result<Box<dyn DoubleEndedIterator<Item = usize> + Send>, HyperbeeError>>,
+    >,
+    iter: Option<Pin<Box<dyn DoubleEndedIterator<Item = usize> + Send + Unpin>>>,
 
     /// Future holding the next key
     next_key: Option<PinnedFut<'a, KeyDataResult>>,
@@ -275,7 +278,6 @@ impl Traverse<'_> {
         Traverse {
             config,
             root: note,
-            n_keys_and_children_fut: Option::None,
             n_keys_and_children: Option::None,
             iter_fut: Option::None,
             iter: Option::None,
@@ -287,15 +289,13 @@ impl Traverse<'_> {
 }
 
 /// Return the tuple (number_of_keys, number_of_children) for the given node
-async fn get_n_keys_and_children(node: SharedNode) -> (usize, usize) {
-    (
-        node.read().await.keys.len(),
-        node.read().await.n_children().await,
-    )
+fn get_n_keys_and_children(node: &SharedNode) -> (usize, usize) {
+    let node = node.read().unwrap();
+    (node.keys.len(), node.n_children())
 }
 
 async fn get_key_and_value(node: SharedNode, index: usize) -> KeyDataResult {
-    node.read().await.get_key_value(index).await
+    get_key_value(&node, index).await
 }
 
 #[tracing::instrument]
@@ -304,7 +304,7 @@ async fn get_child_stream<'a>(
     index: usize,
     config: TraverseConfig, // TODO should be reference
 ) -> Result<Traverse<'a>, HyperbeeError> {
-    let child = node.read().await.get_child(index).await?;
+    let child = get_child(&node, index).await?;
     Ok(Traverse::new(child, config))
 }
 
@@ -366,25 +366,12 @@ impl Stream for Traverse<'_> {
         // get the number of keys and children in this node.
         // This is needed to build the iterator over keys and children
         let (n_keys, n_children) = match self.n_keys_and_children {
-            Some(x) => x,
-            None => match &mut self.n_keys_and_children_fut {
-                None => {
-                    self.n_keys_and_children_fut =
-                        Some(Box::pin(get_n_keys_and_children(self.root.clone())));
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
-                Some(fut) => {
-                    match fut.poll(cx) {
-                        Poll::Pending => (),
-                        Poll::Ready(n_keys_and_children) => {
-                            self.n_keys_and_children = Some(n_keys_and_children);
-                        }
-                    }
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
-            },
+            Some(n_keys_and_children) => n_keys_and_children,
+            None => {
+                let n_keys_and_children = get_n_keys_and_children(&self.root);
+                self.n_keys_and_children = Some(n_keys_and_children);
+                n_keys_and_children
+            }
         };
 
         // Ensure we have the iterator over keys and children
@@ -453,12 +440,12 @@ static LEADER: &str = "\t";
 #[cfg(feature = "debug")]
 /// Print the keys of the provided node and it's descendents as a tree
 pub(crate) async fn print(node: SharedNode) -> Result<String, HyperbeeError> {
-    let starting_height = node.read().await.height().await?;
+    let starting_height = crate::height(&node).await?;
     let mut out = "".to_string();
     let stream = Traverse::new(node, TraverseConfig::default());
     tokio::pin!(stream);
     while let Some((key_data, node)) = stream.next().await {
-        let h = node.read().await.height().await?;
+        let h = crate::height(&node).await?;
         out += &LEADER.repeat(starting_height - h);
         let k = key_data?.key;
         let decoded_k = String::from_utf8(k)?;

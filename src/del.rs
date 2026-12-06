@@ -1,6 +1,7 @@
 use crate::{
-    changes::Changes, keys::InfiniteKeys, min_keys, nearest_node, put::propagate_changes_up_tree,
-    wchildren, Child, HyperbeeError, KeyValue, KeyValueData, NodePath, SharedNode, Tree, MAX_KEYS,
+    changes::Changes, get_child, get_key_value, keys::InfiniteKeys, min_keys, nearest_node,
+    put::propagate_changes_up_tree, Child, HyperbeeError, KeyValue, KeyValueData, NodePath,
+    SharedNode, Tree, MAX_KEYS,
 };
 
 use tracing::info;
@@ -39,16 +40,16 @@ impl Side {
         let left_child_index = key_index;
         let right_child_index = left_child_index + 1;
 
-        let left_child = node.read().await.get_child(left_child_index).await?;
+        let left_child = get_child(&node, left_child_index).await?;
         let (_, left_path) = nearest_node(left_child, &InfiniteKeys::Positive).await?;
-        let num_left_keys = left_path.last().unwrap().0.read().await.keys.len();
+        let num_left_keys = left_path.last().unwrap().0.read().unwrap().keys.len();
 
-        let right_child = node.read().await.get_child(right_child_index).await?;
+        let right_child = get_child(&node, right_child_index).await?;
         let (_, right_path) = nearest_node(right_child, &InfiniteKeys::Negative).await?;
-        let num_right_keys = right_path.last().unwrap().0.read().await.keys.len();
+        let num_right_keys = right_path.last().unwrap().0.read().unwrap().keys.len();
 
         let (child_index, replacement_key, mut path_to_bottom) = if num_left_keys < num_right_keys {
-            let donor = right_path.last().unwrap().0.write().await.keys.remove(0);
+            let donor = right_path.last().unwrap().0.write().unwrap().keys.remove(0);
             (right_child_index, donor, right_path)
         } else {
             let donor = left_path
@@ -56,13 +57,16 @@ impl Side {
                 .unwrap()
                 .0
                 .write()
-                .await
+                .unwrap()
                 .keys
                 .pop()
                 .unwrap();
             (left_child_index, donor, left_path)
         };
-        node.write().await.keys.insert(key_index, replacement_key);
+        node.write()
+            .unwrap()
+            .keys
+            .insert(key_index, replacement_key);
 
         path.push((node.clone(), child_index));
         path.append(&mut path_to_bottom);
@@ -72,13 +76,13 @@ impl Side {
     /// This is just:
     /// match self { Right => index + 1, Left => index - 1 }
     /// but with bounds checking
-    async fn get_donor_index(&self, father: SharedNode, deficient_index: usize) -> Option<usize> {
+    fn get_donor_index(&self, father: &SharedNode, deficient_index: usize) -> Option<usize> {
         match *self {
             Left => match deficient_index == 0 {
                 true => None,
                 false => Some(deficient_index - 1),
             },
-            Right => match deficient_index + 1 >= father.read().await.n_children().await {
+            Right => match deficient_index + 1 >= father.read().unwrap().n_children() {
                 true => None,
                 false => Some(deficient_index + 1),
             },
@@ -93,38 +97,43 @@ impl Side {
         }
     }
 
-    async fn get_donor_key(&self, donor: SharedNode) -> KeyValue {
+    fn get_donor_key(&self, donor: &SharedNode) -> KeyValue {
         match self {
-            Right => donor.write().await.keys.remove(0),
+            Right => donor.write().unwrap().keys.remove(0),
             Left => donor
                 .write()
-                .await
+                .unwrap()
                 .keys
                 .pop()
                 .expect("keys should not be empty"),
         }
     }
 
-    async fn get_donor_child(&self, donor: SharedNode) -> Option<Child> {
-        if donor.read().await.is_leaf().await {
+    fn get_donor_child(&self, donor: &SharedNode) -> Option<Child> {
+        if donor.read().unwrap().is_leaf() {
             return None;
         }
         Some(match self {
-            Right => wchildren!(donor).remove(0),
-            Left => wchildren!(donor).pop().expect("node is not a leaf"),
+            Right => donor.write().unwrap().children.remove(0),
+            Left => donor
+                .write()
+                .unwrap()
+                .children
+                .pop()
+                .expect("node is not a leaf"),
         })
     }
 
-    async fn swap_donor_key_in_father(
+    fn swap_donor_key_in_father(
         &self,
-        father: SharedNode,
+        father: &SharedNode,
         deficient_index: usize,
         key: KeyValue,
     ) -> KeyValue {
         let key_index = self.get_key_index(deficient_index);
         father
             .write()
-            .await
+            .unwrap()
             .keys
             .splice(key_index..=key_index, vec![key])
             .collect::<Vec<KeyValue>>()
@@ -132,23 +141,23 @@ impl Side {
             .expect("one val removed in splice")
     }
 
-    async fn insert_donations_into_deficient_child(
+    fn insert_donations_into_deficient_child(
         &self,
-        deficient_child: SharedNode,
+        deficient_child: &SharedNode,
         key: KeyValue,
         child: Option<Child>,
     ) {
         match self {
             Right => {
-                deficient_child.write().await.keys.push(key);
+                deficient_child.write().unwrap().keys.push(key);
                 if let Some(child) = child {
-                    wchildren!(deficient_child).push(child);
+                    deficient_child.write().unwrap().children.push(child);
                 }
             }
             Left => {
-                deficient_child.write().await.keys.insert(0, key);
+                deficient_child.write().unwrap().keys.insert(0, key);
                 if let Some(child) = child {
-                    wchildren!(deficient_child).insert(0, child);
+                    deficient_child.write().unwrap().children.insert(0, child);
                 }
             }
         }
@@ -160,11 +169,11 @@ impl Side {
         deficient_index: usize,
         order: usize,
     ) -> Result<Option<(usize, SharedNode)>, HyperbeeError> {
-        let Some(donor_index) = self.get_donor_index(father.clone(), deficient_index).await else {
+        let Some(donor_index) = self.get_donor_index(&father, deficient_index) else {
             return Ok(None);
         };
-        let donor_child = father.read().await.get_child(donor_index).await?;
-        let can_rotate = min_keys(order) < donor_child.read().await.keys.len();
+        let donor_child = get_child(&father, donor_index).await?;
+        let can_rotate = min_keys(order) < donor_child.read().unwrap().keys.len();
         if can_rotate {
             Ok(Some((donor_index, donor_child)))
         } else {
@@ -183,23 +192,21 @@ impl Side {
         changes: &mut Changes,
     ) -> Result<SharedNode, HyperbeeError> {
         // pull donated parts out of donor
-        let donated_key = self.get_donor_key(donor.clone()).await;
-        let donated_child = self.get_donor_child(donor.clone()).await;
+        let donated_key = self.get_donor_key(&donor);
+        let donated_child = self.get_donor_child(&donor);
 
         // swap donated_key in father to get key for deficient_child
-        let donated_key_from_father = self
-            .swap_donor_key_in_father(father.clone(), deficient_index, donated_key)
-            .await;
+        let donated_key_from_father =
+            self.swap_donor_key_in_father(&father, deficient_index, donated_key);
 
         self.insert_donations_into_deficient_child(
-            deficient_child.clone(),
+            &deficient_child,
             donated_key_from_father,
             donated_child,
-        )
-        .await;
+        );
 
-        wchildren!(father)[donor_index] = changes.add_node(donor);
-        wchildren!(father)[deficient_index] = changes.add_node(deficient_child);
+        father.write().unwrap().children[donor_index] = changes.add_node(donor);
+        father.write().unwrap().children[deficient_index] = changes.add_node(deficient_child);
 
         Ok(father)
     }
@@ -239,13 +246,13 @@ impl Side {
         deficient_child: SharedNode,
         changes: &mut Changes,
     ) -> Result<Option<SharedNode>, HyperbeeError> {
-        let Some(donor_index) = self.get_donor_index(father.clone(), deficient_index).await else {
+        let Some(donor_index) = self.get_donor_index(&father, deficient_index) else {
             return Ok(None);
         };
 
         // Order donor child and deficient child from lowest to highest.
         let (left, right) = {
-            let donor_child = father.read().await.get_child(donor_index).await?;
+            let donor_child = get_child(&father, donor_index).await?;
             match self {
                 Right => (deficient_child, donor_child),
                 Left => (donor_child, deficient_child),
@@ -253,34 +260,37 @@ impl Side {
         };
 
         let key_index = self.get_key_index(deficient_index);
-        let donated_key_from_father = father.write().await.keys.remove(key_index);
+        let donated_key_from_father = father.write().unwrap().keys.remove(key_index);
 
         // remove RHS child from father
         let right_child_index = match self {
             Right => deficient_index + 1,
             Left => deficient_index,
         };
-        wchildren!(father).splice(right_child_index..=right_child_index, vec![]);
+        father
+            .write()
+            .unwrap()
+            .children
+            .splice(right_child_index..=right_child_index, vec![]);
 
-        // Move donated key from father and RHS keys into LHS
-        let n_left_keys = left.read().await.keys.len();
-        let mut keys_to_add = vec![donated_key_from_father];
-        keys_to_add.append(&mut right.write().await.keys);
-        left.write()
-            .await
-            .keys
-            .splice(n_left_keys..n_left_keys, keys_to_add);
-        // Move RHS children into LHS
-        let n_left_children = left.read().await.n_children().await;
-        wchildren!(left).splice(
-            n_left_children..n_left_children,
-            wchildren!(right).drain(..),
-        );
+        // Move donated key from father, then RHS keys and children, into LHS.
+        // `left` and `right` are distinct siblings, so holding both locks cannot self-deadlock.
+        {
+            let mut left = left.write().unwrap();
+            let mut right = right.write().unwrap();
+            left.keys.push(donated_key_from_father);
+            left.keys.append(&mut right.keys);
+            left.children.append(&mut right.children);
+        }
         // Replace new LHS child in the father
         info!("add merged nodes father changes: {left:#?}");
         let left_ref = changes.add_node(left.clone());
 
-        wchildren!(father).splice((right_child_index - 1)..(right_child_index), vec![left_ref]);
+        father
+            .write()
+            .unwrap()
+            .children
+            .splice((right_child_index - 1)..(right_child_index), vec![left_ref]);
         Ok(Some(father))
     }
 }
@@ -363,7 +373,7 @@ async fn repair(
 ) -> Result<Child, HyperbeeError> {
     let (mut father, mut deficient_index) =
         path.pop().expect("path.len() > 0 should be checked before");
-    let mut deficient_child = father.read().await.get_child(deficient_index).await?;
+    let mut deficient_child = get_child(&father, deficient_index).await?;
 
     let father_ref = loop {
         let father_with_repaired_child =
@@ -375,23 +385,17 @@ async fn repair(
         // the last change commited was the newly merged node
         // so if we stop now, since this is the last commited change, it becomes the root
         if path.is_empty()
-            && father_with_repaired_child.read().await.keys.is_empty()
-            && father_with_repaired_child.read().await.n_children().await == 1
+            && father_with_repaired_child.read().unwrap().keys.is_empty()
+            && father_with_repaired_child.read().unwrap().n_children() == 1
         {
             // get the ref of the new root, which is the ref to child 0 in the father
             info!("\nrepair removed all keys from root. Replacing root with it's child");
-            break father_with_repaired_child
-                .read()
-                .await
-                .children
-                .children
-                .read()
-                .await[0]
-                .clone();
+            break father_with_repaired_child.read().unwrap().children[0].clone();
         }
 
         // if no more nodes, or father does not need repair, we are done
-        if path.is_empty() || father_with_repaired_child.read().await.keys.len() >= min_keys(order)
+        if path.is_empty()
+            || father_with_repaired_child.read().unwrap().keys.len() >= min_keys(order)
         {
             break changes.add_node(father_with_repaired_child);
         }
@@ -428,23 +432,23 @@ impl Tree {
         {
             let len = path.len();
             let (node, index) = &path[len - 1];
-            let kv = node.read().await.get_key_value(*index).await?;
+            let kv = get_key_value(node, *index).await?;
             if !compare_and_swap(&kv) {
                 return Ok(Some((false, seq)));
             }
         }
         // NB: js hyperbee stores the "key" the deleted "key" in the created BlockEntry. So we are
         // doing that too
-        let mut changes: Changes = Changes::new(self.version().await, key, None);
+        let mut changes: Changes = Changes::new(self.version(), key, None);
 
         let (cur_node, cur_index) = path
             .pop()
             .expect("nearest_node always returns at least one node");
 
         // remove the key from the node
-        cur_node.write().await.keys.remove(cur_index);
+        cur_node.write().unwrap().keys.remove(cur_index);
 
-        if cur_node.read().await.is_leaf().await {
+        if cur_node.read().unwrap().is_leaf() {
             info!("deleted key from leaf");
             path.push((cur_node.clone(), cur_index));
         } else {
@@ -458,7 +462,7 @@ impl Tree {
         // if node is not root and is deficient do repair. This repairs all deficient nodes in the
         // path
         let child_ref =
-            if !path.is_empty() && bottom_node.read().await.keys.len() < min_keys(MAX_KEYS) {
+            if !path.is_empty() && bottom_node.read().unwrap().keys.len() < min_keys(MAX_KEYS) {
                 info!("del requires a rebalance");
                 repair(&mut path, MAX_KEYS, &mut changes).await?
             } else {
@@ -469,10 +473,10 @@ impl Tree {
         // if not root propagate changes
         if !path.is_empty() {
             info!("propagating changes");
-            propagate_changes_up_tree(&mut changes, path, child_ref).await;
+            propagate_changes_up_tree(&mut changes, path, child_ref);
         };
 
-        self.blocks.read().await.add_changes(changes).await?;
+        self.blocks.add_changes(changes).await?;
         Ok(Some((true, seq)))
     }
 
@@ -554,7 +558,7 @@ mod test {
 
         let res = hb.get(&keys[1].clone()).await?;
         assert!(res.is_some());
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -566,7 +570,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -578,7 +582,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -591,7 +595,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -604,7 +608,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -617,7 +621,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -629,7 +633,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -642,7 +646,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -655,7 +659,7 @@ mod test {
         assert!(res.is_some());
         let res = hb.get(&k).await?;
         assert_eq!(res, None);
-        check_tree(hb).await?;
+        check_tree(&hb).await?;
         Ok(())
     }
 
@@ -666,7 +670,7 @@ mod test {
             hb.del(k).await?;
             let res = hb.get(k).await?;
             assert_eq!(res, None);
-            check_tree(hb.clone()).await?;
+            check_tree(&hb).await?;
         }
         Ok(())
     }
@@ -690,7 +694,7 @@ mod test {
             hb.del(k).await?;
             let res = hb.get(k).await?;
             assert_eq!(res, None);
-            check_tree(hb.clone()).await?;
+            check_tree(&hb).await?;
         }
         Ok(())
     }
