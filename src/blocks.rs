@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     fmt::Debug,
+    ops::Range,
     sync::{self, Arc},
 };
 
@@ -24,6 +25,14 @@ pub struct Blocks {
     cache: Arc<sync::RwLock<BTreeMap<u64, Arc<BlockEntry>>>>,
     #[builder(setter(custom))]
     core: Hypercore,
+    /// When true, [`Blocks::add_changes`] stages blocks instead of appending them, and
+    /// [`Blocks::append_staged`] appends them all at once. Set for a [`Batch`](crate::Batch).
+    #[builder(setter(skip))]
+    is_batch: bool,
+    /// Blocks staged in a batch and not appended yet, oldest first, with their `seq`s. Each is
+    /// also in `cache`, so later changes in the batch read it like any other block.
+    #[builder(setter(skip))]
+    staged: sync::Mutex<Vec<(u64, Arc<BlockEntry>)>>,
 }
 
 impl BlocksBuilder {
@@ -81,86 +90,191 @@ impl Blocks {
         self.core.info()
     }
 
+    /// The number of blocks, counting staged ones: the `seq` of the next block.
+    ///
+    /// Once a block is staged, this follows the staged blocks, not the core, so a batch keeps
+    /// reading its own tree even if something else appends; staging or appending then fails.
+    pub fn length(&self) -> u64 {
+        let staged = self.staged.lock().unwrap();
+        match staged.first() {
+            Some(&(first_seq, _)) => first_seq + staged.len() as u64,
+            None => self.core.info().length,
+        }
+    }
+
     pub async fn append(&self, value: &[u8]) -> Result<AppendOutcome, HyperbeeError> {
         Ok(self.core.append(value).await?)
     }
 
+    /// Blocks for a [`Batch`](crate::Batch) on the same core, with a cache of their own: the
+    /// batch changes its nodes in place, and nothing outside it should see that before the
+    /// batch is appended.
+    pub fn for_batch(&self) -> Self {
+        Blocks {
+            cache: Default::default(),
+            core: self.core.clone(),
+            is_batch: true,
+            staged: Default::default(),
+        }
+    }
+
     #[tracing::instrument(skip(self, changes))]
-    /// Commit [`Changes`](crate::changes::Changes) to the Hypercore
-    pub async fn add_changes(&self, changes: Changes) -> Result<AppendOutcome, HyperbeeError> {
+    /// Commit [`Changes`](crate::changes::Changes) to the Hypercore, or, in a batch, stage them
+    /// until [`Blocks::append_staged`].
+    pub async fn add_changes(&self, changes: Changes) -> Result<(), HyperbeeError> {
         let Changes {
             key,
             value,
             nodes,
             seq,
-            ..
         } = changes;
         trace!("Adding changes with # nodes [{}]", nodes.len());
-        let reordered_nodes = reorder_nodes(seq, &nodes);
-
-        let mut levels = vec![];
-        for node in reordered_nodes {
-            levels.push(node.read().unwrap().to_level())
+        let root = nodes
+            .last()
+            .expect("changes always include the new root")
+            .clone();
+        let nodes = lay_out_nodes(seq, root, &[&nodes])
+            .pop()
+            .expect("one block in, one block out");
+        let entry = Arc::new(BlockEntry { nodes, key, value });
+        if !self.is_batch {
+            return self.append_blocks(seq, &[entry]).await;
         }
+        let mut staged = self.staged.lock().unwrap();
+        if let Some(&(first_seq, _)) = staged.first() {
+            check_core_length(&self.core, first_seq)?;
+        }
+        self.cache.write().unwrap().insert(seq, entry.clone());
+        staged.push((seq, entry));
+        Ok(())
+    }
 
-        let index = YoloIndex { levels };
-
-        let mut index_buf = Vec::with_capacity(index.encoded_len());
-        YoloIndex::encode(&index, &mut index_buf).map_err(HyperbeeError::YoloIndexEncodingError)?;
-
-        let node_schema = NodeSchema {
-            key,
-            value,
-            index: index_buf,
+    /// Append every staged block in one atomic append.
+    /// # Errors
+    /// when something else appended to the core since the first block was staged
+    pub async fn append_staged(&self) -> Result<(), HyperbeeError> {
+        let staged = std::mem::take(&mut *self.staged.lock().unwrap());
+        let Some(&(first_seq, _)) = staged.first() else {
+            return Ok(());
         };
+        let entries: Vec<Arc<BlockEntry>> = staged.into_iter().map(|(_, entry)| entry).collect();
+        self.append_blocks(first_seq, &entries).await
+    }
 
-        let mut node_schema_buf = Vec::with_capacity(node_schema.encoded_len());
-        NodeSchema::encode(&node_schema, &mut node_schema_buf)
-            .map_err(HyperbeeError::NodeEncodingError)?;
-        self.append(&node_schema_buf).await
+    /// Encode `entries`, the blocks from `first_seq` on, and append them in one append.
+    async fn append_blocks(
+        &self,
+        first_seq: u64,
+        entries: &[Arc<BlockEntry>],
+    ) -> Result<(), HyperbeeError> {
+        check_core_length(&self.core, first_seq)?;
+        let final_root = entries
+            .last()
+            .expect("there is at least one block to append")
+            .nodes[0]
+            .clone();
+        let nodes_per_block: Vec<&[SharedNode]> =
+            entries.iter().map(|entry| &entry.nodes[..]).collect();
+        let laid_out_nodes_per_block = lay_out_nodes(first_seq, final_root, &nodes_per_block);
+        let mut encoded_blocks = Vec::with_capacity(entries.len());
+        for (entry, nodes) in entries.iter().zip(&laid_out_nodes_per_block) {
+            encoded_blocks.push(encode_block(&entry.key, entry.value.as_deref(), nodes)?);
+        }
+        self.core.append_batch(&encoded_blocks).await?;
+        Ok(())
     }
 }
 
-/// Gets the references to the children for the provided `seq` from the given `node`.
-/// NB: we `.rev()` this because we're inserting these into a stack, and want children poped from
-/// the stack to be in order.
-fn take_children_with_seq(node: &SharedNode, seq: u64) -> Vec<(SharedNode, usize)> {
+/// Fails if the core's length is not `expected_length`, which means something else appended to
+/// it while blocks were being staged for the `seq`s from `expected_length` on.
+fn check_core_length(core: &Hypercore, expected_length: u64) -> Result<(), HyperbeeError> {
+    let actual_length = core.info().length;
+    if actual_length != expected_length {
+        return Err(HyperbeeError::CoreChangedWhileStaging {
+            expected_length,
+            actual_length,
+        });
+    }
+    Ok(())
+}
+
+/// Encode one Hyperbee block: a key, its value, and the tree nodes written with it.
+fn encode_block(
+    key: &[u8],
+    value: Option<&[u8]>,
+    nodes: &[SharedNode],
+) -> Result<Vec<u8>, HyperbeeError> {
+    let levels = nodes
+        .iter()
+        .map(|node| node.read().unwrap().to_level())
+        .collect();
+    let index = YoloIndex { levels };
+    let mut index_buf = Vec::with_capacity(index.encoded_len());
+    YoloIndex::encode(&index, &mut index_buf).map_err(HyperbeeError::YoloIndexEncodingError)?;
+
+    let node_schema = NodeSchema {
+        key: key.to_vec(),
+        value: value.map(<[u8]>::to_vec),
+        index: index_buf,
+    };
+    let mut node_schema_buf = Vec::with_capacity(node_schema.encoded_len());
+    NodeSchema::encode(&node_schema, &mut node_schema_buf)
+        .map_err(HyperbeeError::NodeEncodingError)?;
+    Ok(node_schema_buf)
+}
+
+/// The children of `node` that point into the blocks being written, `staged_seqs`, as
+/// `(node, child index)`. Reversed, because they go on a stack and should pop in order.
+fn children_in_staged_blocks(
+    node: &SharedNode,
+    staged_seqs: &Range<u64>,
+) -> Vec<(SharedNode, usize)> {
     node.read()
         .unwrap()
         .children
         .iter()
         .enumerate()
-        .filter(|(_i, c)| c.seq == seq)
+        .filter(|(_, child)| staged_seqs.contains(&child.seq))
         .rev()
-        .map(|(i, _)| (node.clone(), i))
+        .map(|(child_index, _)| (node.clone(), child_index))
         .collect()
 }
 
-/// To get the same on-disk binary data as JavaScript Hyperbee, we reorder the nodes.
-/// via a depth-first search.
-/// https://github.com/holepunchto/hyperbee/blob/e1b398f5afef707b73e62f575f2b166bcef1fa34/index.js#L237-L249
-fn reorder_nodes(seq: u64, nodes: &[SharedNode]) -> Vec<SharedNode> {
-    let root = &nodes[nodes.len() - 1];
-    let mut child_stack = vec![];
-    let mut out = vec![root.clone()];
+/// Lay out the nodes of the blocks from `first_seq` on for writing, given the tree's `root`
+/// and each block's nodes, `nodes_per_block`, where a child `(seq, offset)` points to
+/// `nodes_per_block[seq - first_seq][offset]`.
+///
+/// Each block keeps only the nodes the tree still points to, in depth-first order from the
+/// root, and the child offsets are updated to match. The root goes first in the last block.
+/// For one block this is the order JavaScript Hyperbee writes, so the bytes match:
+/// <https://github.com/holepunchto/hyperbee/blob/e1b398f5afef707b73e62f575f2b166bcef1fa34/index.js#L237-L249>
+///
+/// In a batch, nodes a later block rewrote are dropped from earlier blocks, and so are the
+/// roots of all but the last block, as JavaScript Hyperbee's batch does. So a batch writes
+/// each changed node once, not once per change.
+fn lay_out_nodes(
+    first_seq: u64,
+    root: SharedNode,
+    nodes_per_block: &[&[SharedNode]],
+) -> Vec<Vec<SharedNode>> {
+    let staged_seqs = first_seq..first_seq + nodes_per_block.len() as u64;
+    let mut laid_out_nodes_per_block = vec![Vec::new(); nodes_per_block.len()];
+    let mut child_stack = children_in_staged_blocks(&root, &staged_seqs);
+    laid_out_nodes_per_block
+        .last_mut()
+        .expect("there is at least one block")
+        .push(root);
 
-    child_stack.append(&mut take_children_with_seq(root, seq));
-
-    while let Some((node, child_index)) = child_stack.pop() {
-        // Get the next child, update it's offset
-
-        // The get the childs old offset, so we can get the node it points to
-        let old_offset = node.read().unwrap().children[child_index].offset;
-        // The child's node is pushed into `out` so it's offset will be `out.len()`
-        node.write().unwrap().children[child_index].offset = out.len() as u64;
-
-        let childs_node = nodes[old_offset as usize].clone();
-        // Push the child's node into the output
-        out.push(childs_node.clone());
-        // stage the child's nodes children to be reordered
-        child_stack.append(&mut take_children_with_seq(&childs_node, seq));
+    while let Some((parent, child_index)) = child_stack.pop() {
+        let Child { seq, offset } = parent.read().unwrap().children[child_index].clone();
+        let block_index = (seq - first_seq) as usize;
+        let child_node = nodes_per_block[block_index][offset as usize].clone();
+        let laid_out_nodes = &mut laid_out_nodes_per_block[block_index];
+        parent.write().unwrap().children[child_index].offset = laid_out_nodes.len() as u64;
+        child_stack.append(&mut children_in_staged_blocks(&child_node, &staged_seqs));
+        laid_out_nodes.push(child_node);
     }
-    out
+    laid_out_nodes_per_block
 }
 
 /// Deserialize bytes from a Hypercore block into [`Node`]s.

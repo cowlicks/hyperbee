@@ -11,9 +11,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Hyperbee::batch` returns a `Batch`, like JS Hyperbee's `batch()`: `put`, `del` and `get` stage
+  changes in memory, and `Batch::commit` appends them all in one atomic append. Dropping a batch
+  discards it. Each change is still its own block, but a block keeps only the tree nodes no later
+  change in the batch rewrote, as JS does, so 1000 puts in a batch take 15 KB against 100 KB one
+  at a time. Nothing outside the batch sees its changes before the commit, since the batch reads
+  the tree through a block cache of its own.
+- `HyperbeeError::CoreChangedWhileStaging`: something else appended to the core while a change
+  or a batch was being prepared.
+
 ### Changed
 
 ### Fixed
+
+- A `put` or `del` fails with `HyperbeeError::CoreChangedWhileStaging` if the core grew after it
+  read its `seq`, such as when two run at once, instead of appending a block whose pointers are
+  off by one.
 
 ### Removed
 

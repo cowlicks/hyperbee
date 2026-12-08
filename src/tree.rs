@@ -36,8 +36,21 @@ impl Tree {
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
+    /// In a batch, this counts the staged blocks.
     pub fn version(&self) -> u64 {
-        self.blocks.info().length
+        self.blocks.length()
+    }
+
+    /// A tree on the same core whose changes are staged until [`Tree::append_staged`].
+    pub(crate) fn batch(&self) -> Tree {
+        Tree {
+            blocks: Arc::new(self.blocks.for_batch()),
+        }
+    }
+
+    /// Append the changes staged in a batch, all at once.
+    pub(crate) async fn append_staged(&self) -> Result<(), HyperbeeError> {
+        self.blocks.append_staged().await
     }
     /// Gets the root of the tree.
     /// When `ensure_header == true` write the hyperbee header onto the hypercore if it does not exist.

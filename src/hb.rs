@@ -5,6 +5,7 @@ use futures_lite::Stream;
 use hypercore::{AppendOutcome, Hypercore};
 
 use crate::{
+    batch::Batch,
     error::HyperbeeError,
     messages::header::Metadata,
     prefixed::{Prefixed, PrefixedConfig},
@@ -115,6 +116,12 @@ impl Hyperbee {
         cas: impl FnOnce(&KeyValueData) -> bool,
     ) -> Result<Option<(bool, u64)>, HyperbeeError> {
         self.tree.del_compare_and_swap(key, cas).await
+    }
+
+    /// Start a [`Batch`]: changes staged in memory, then appended all at once by
+    /// [`Batch::commit`].
+    pub fn batch(&self) -> Batch {
+        Batch::new(self.tree.batch())
     }
 
     /// Create a new tree with all it's operation's prefixed by the provided `prefix`.
