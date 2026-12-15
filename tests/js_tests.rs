@@ -81,6 +81,42 @@ async fn stream_in_same_order() -> Result<()> {
     Ok(())
 }
 
+/// A batch drops the nodes later changes in it rewrote, as JS Hyperbee's batch does, so JS must
+/// read what it writes: gets and a read stream.
+#[tokio::test]
+async fn js_reads_a_batch() -> Result<()> {
+    let storage_dir = tempfile::tempdir()?;
+    let storage_dir_path = format!("{}", storage_dir.path().display());
+    let hb = Hyperbee::from_storage_dir(&storage_dir).await?;
+    let _ = write_range_to_hb!(&hb, 0..20);
+    let mut batch = hb.batch();
+    let keys: Vec<Vec<u8>> = (0..100).map(|i| i.to_string().into_bytes()).collect();
+    for key in keys.iter().rev() {
+        batch.put(key, Some(key)).await?;
+    }
+    batch.commit().await?;
+
+    let output = run_js(
+        &storage_dir_path,
+        "
+    const out = [];
+    for (let i = 0; i < 100; i++) {
+        out.push((await hb.get(String(i))).value.toString());
+    }
+    for await (const x of hb.createReadStream()) {
+        out.push(x.value.toString());
+    }
+    write(JSON.stringify(out));
+    ",
+    )?;
+    let mut expected = keys.clone();
+    let mut sorted_keys = keys;
+    sorted_keys.sort();
+    expected.extend(sorted_keys);
+    assert_eq!(parse_json_result(&output)?, expected);
+    Ok(())
+}
+
 #[tokio::test]
 async fn sub_database() -> Result<()> {
     let storage_dir = tempfile::tempdir()?;

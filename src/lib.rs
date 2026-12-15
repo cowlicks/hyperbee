@@ -19,6 +19,7 @@
 mod messages {
     include!(concat!(env!("OUT_DIR"), "/_.rs"));
 }
+mod batch;
 mod blocks;
 mod changes;
 mod del;
@@ -49,6 +50,7 @@ use messages::yolo_index;
 
 use tree::Tree;
 
+pub use batch::Batch;
 pub use error::HyperbeeError;
 pub use hb::Hyperbee;
 pub use messages::header::Metadata;

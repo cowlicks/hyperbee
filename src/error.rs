@@ -48,4 +48,11 @@ pub enum HyperbeeError {
     NoRootError,
     #[error("The tree already has a header")]
     HeaderAlreadyExists,
+    #[error(
+        "The core's length is {actual_length}, not {expected_length}: something else appended to it while changes were staged"
+    )]
+    CoreChangedWhileStaging {
+        expected_length: u64,
+        actual_length: u64,
+    },
 }

@@ -56,6 +56,7 @@ Distributable python packages are still a work-in-progress. Currently only Pytho
 - [x] in-order key streaming like JS's [`createReadStream`](https://docs.pears.com/building-blocks/hyperbee#db.createreadstream)
 - [x] support `gt`, `lt`,  etc bounds for key streaming
 - [x] accept compare-and-swap for `put` and `del`.
+- [x] atomic batches of `put` and `del` like JS's [`batch`](https://docs.pears.com/building-blocks/hyperbee#db.batch)
 - [x] support prefixed key operations like JS's [`sub`](https://docs.pears.com/building-blocks/hyperbee#db.sub)
 - [x] one-to-one binary output [#23](https://github.com/cowlicks/hyperbee/pull/23/)
 
