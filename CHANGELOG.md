@@ -19,8 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tree through a block cache of its own.
 - `HyperbeeError::CoreChangedWhileStaging`: something else appended to the core while a change
   or a batch was being prepared.
+- `Hyperbee::get_header`, and `Header` is public. JS `bee.getHeader()`.
 
 ### Changed
+
+- Uses the `hypercore` that supports JS hypercore 11's manifests, so a bee can be read from a core
+  whose key is its manifest's hash.
 
 ### Fixed
 

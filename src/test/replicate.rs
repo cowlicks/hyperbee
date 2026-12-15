@@ -5,7 +5,7 @@ use hypercore::{
         state_machine::{hc_specific::generate_keypair, SecStream},
         Cipher, CipherTrait,
     },
-    Hypercore, HypercoreBuilder, PartialKeypair, Storage,
+    Hypercore, HypercoreBuilder, Storage,
 };
 use tokio_util::compat::TokioAsyncReadCompatExt;
 use uint24le_framing::Uint24LELengthPrefixedFraming;
@@ -29,17 +29,13 @@ fn create_connected_streams() -> (impl CipherTrait + 'static, impl CipherTrait +
     (initiator, responder)
 }
 
-/// Create a writer [`Hypercore`] and a blank reader sharing the same public key.
+/// Create a writer [`Hypercore`] and a blank reader with the same key.
 async fn writer_and_reader_cores() -> Result<(Hypercore, Hypercore), Box<dyn std::error::Error>> {
     let writer = HypercoreBuilder::new(Storage::new_memory().await?)
         .build()
         .await?;
-    let public_key = writer.key_pair().public;
     let reader = HypercoreBuilder::new(Storage::new_memory().await?)
-        .key_pair(PartialKeypair {
-            public: public_key,
-            secret: None,
-        })
+        .key(writer.key())
         .build()
         .await?;
     Ok((writer, reader))

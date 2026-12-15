@@ -111,6 +111,16 @@ impl Tree {
         }
     }
 
+    /// The header, the core's first block.
+    pub async fn get_header(&self) -> Result<Header, HyperbeeError> {
+        let block = self
+            .core()
+            .get(0)
+            .await?
+            .ok_or(HyperbeeError::NoBlockAtSeqError(0))?;
+        Ok(Header::decode(&block[..])?)
+    }
+
     /// Create the header for the Hyperbee. This must be done before writing anything else to the
     /// tree.
     pub async fn create_header(
@@ -200,6 +210,20 @@ mod test {
             tree.get(b"hello").await?,
             Some((1u64, Some(b"world".into())))
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_header_returns_the_metadata_it_was_created_with() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        let metadata = Metadata {
+            content_feed: Some(vec![7; 32]),
+            user_data: None,
+        };
+        tree.create_header(Some(metadata.clone())).await?;
+        let header = tree.get_header().await?;
+        assert_eq!(header.protocol, PROTOCOL);
+        assert_eq!(header.metadata, Some(metadata));
         Ok(())
     }
 

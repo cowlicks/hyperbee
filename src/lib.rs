@@ -53,7 +53,7 @@ use tree::Tree;
 pub use batch::Batch;
 pub use error::HyperbeeError;
 pub use hb::Hyperbee;
-pub use messages::header::Metadata;
+pub use messages::{header::Metadata, Header};
 
 type SharedNode = Arc<std::sync::RwLock<Node>>;
 type NodePath = Vec<(SharedNode, usize)>;

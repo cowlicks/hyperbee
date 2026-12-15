@@ -7,7 +7,7 @@ use hypercore::{AppendOutcome, Hypercore};
 use crate::{
     batch::Batch,
     error::HyperbeeError,
-    messages::header::Metadata,
+    messages::{header::Metadata, Header},
     prefixed::{Prefixed, PrefixedConfig},
     traverse::{KeyDataResult, TraverseConfig},
     tree::Tree,
@@ -44,6 +44,14 @@ impl Hyperbee {
     /// `version - 1` is most recent block
     pub fn version(&self) -> u64 {
         self.tree.version()
+    }
+
+    /// The header every Hyperbee's core starts with. Waits for a peer to supply it if it is not
+    /// stored locally, and on an empty core waits for it to be written. JS `bee.getHeader()`.
+    /// # Errors
+    /// when the core's first block cannot be decoded as a header
+    pub async fn get_header(&self) -> Result<Header, HyperbeeError> {
+        self.tree.get_header().await
     }
 
     /// Create the header for the Hyperbee. This must be done before writing anything else to the
