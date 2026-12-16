@@ -48,9 +48,16 @@ impl Tree {
         }
     }
 
+    /// This tree as it was at `version`, see [`Hyperbee::checkout`](crate::Hyperbee::checkout).
+    pub(crate) fn checkout(&self, version: u64) -> Tree {
+        Tree {
+            blocks: Arc::new(self.blocks.for_checkout(version)),
+        }
+    }
+
     /// Append the changes staged in a batch, all at once.
     pub(crate) async fn append_staged(&self) -> Result<(), HyperbeeError> {
-        let _writing = self.blocks.write_lock.lock().await;
+        let _writing = self.blocks.lock_for_writing().await?;
         self.blocks.append_staged().await
     }
     /// Gets the root of the tree.
@@ -128,7 +135,7 @@ impl Tree {
         &self,
         metadata: Option<Metadata>,
     ) -> Result<AppendOutcome, HyperbeeError> {
-        let _writing = self.blocks.write_lock.lock().await;
+        let _writing = self.blocks.lock_for_writing().await?;
         self.append_header(metadata).await
     }
 
@@ -209,6 +216,7 @@ impl Tree {
 mod test {
     use super::*;
     use futures::future::join_all;
+    use std::collections::BTreeMap;
 
     #[tokio::test]
     async fn from_hc() -> Result<(), HyperbeeError> {
@@ -308,6 +316,91 @@ mod test {
             let found = reopened.get(key.as_bytes()).await?;
             assert_eq!(found.is_some(), i >= 25, "{key}");
         }
+        Ok(())
+    }
+
+    /// Each version of a tree that grows and shrinks, compared with a map changed the same way.
+    #[tokio::test]
+    async fn a_checkout_reads_the_tree_as_it_was_at_any_version() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        let mut expected: BTreeMap<Vec<u8>, u64> = BTreeMap::new();
+        // Nothing yet, and just the header.
+        let mut versions = vec![(0, expected.clone()), (1, expected.clone())];
+        for i in 0..400u64 {
+            let key = format!("{:02}", (i * 37) % 80).into_bytes();
+            if i % 3 == 2 {
+                if tree.del(&key).await?.is_some() {
+                    expected.remove(&key);
+                }
+            } else {
+                let (_, seq) = tree.put(&key, None).await?;
+                expected.insert(key, seq);
+            }
+            versions.push((tree.version(), expected.clone()));
+        }
+
+        // Through the cache the changes filled, then from the core.
+        for tree in [&tree, &Tree::from_hypercore(tree.core().clone())?] {
+            for (version, expected) in &versions {
+                let checkout = tree.checkout(*version);
+                assert_eq!(checkout.version(), *version);
+                let found: BTreeMap<Vec<u8>, u64> = checkout
+                    .traverse(TraverseConfig::default())
+                    .await?
+                    .map(|data| data.map(|data| (data.key, data.seq)))
+                    .try_collect()
+                    .await?;
+                assert_eq!(&found, expected, "version {version}");
+                let missing = checkout.get(b"missing").await?;
+                assert_eq!(missing, None);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_checkout_cannot_be_changed() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        tree.put(b"key", Some(b"1")).await?;
+        let version = tree.version();
+        for checkout in [tree.checkout(version), tree.checkout(version).batch()] {
+            for result in [
+                checkout.put(b"key", None).await.map(drop),
+                checkout.del(b"key").await.map(drop),
+                checkout.create_header(None).await.map(drop),
+            ] {
+                assert!(matches!(result, Err(HyperbeeError::CheckoutIsReadOnly)));
+            }
+        }
+        assert_eq!(tree.version(), version);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_checkout_of_a_later_version_waits_for_it() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        tree.put(b"a", None).await?;
+        let checkout = tree.checkout(tree.version() + 1);
+        let (found, put) = tokio::join!(checkout.get(b"b"), tree.put(b"b", None));
+        put?;
+        assert!(found?.is_some());
+        Ok(())
+    }
+
+    /// No one block of a batch has a whole tree but the last.
+    #[tokio::test]
+    async fn a_checkout_of_a_version_inside_a_batch_is_an_error() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        let batch = tree.batch();
+        for key in [b"a", b"b", b"c"] {
+            batch.put(key, None).await?;
+        }
+        batch.append_staged().await?;
+        assert!(matches!(
+            tree.checkout(2).get(b"a").await,
+            Err(HyperbeeError::NoTreeNodeInBlock { offset: 0 })
+        ));
+        assert!(tree.checkout(4).get(b"a").await?.is_some());
         Ok(())
     }
 }

@@ -46,6 +46,10 @@ pub enum HyperbeeError {
     KeyFromUtf8Error(#[from] FromUtf8Error),
     #[error("The tree has no root so this operation failed")]
     NoRootError,
+    #[error("A checkout is read-only")]
+    CheckoutIsReadOnly,
+    #[error("The block has no tree node at offset {offset}. If this is a checkout, its version may be inside a batch")]
+    NoTreeNodeInBlock { offset: u64 },
     #[error("The tree already has a header")]
     HeaderAlreadyExists,
     #[error(

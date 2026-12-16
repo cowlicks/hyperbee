@@ -42,6 +42,8 @@ impl Hyperbee {
     /// The first block is always the header block so:
     /// `version` would be the `seq` of the next block
     /// `version - 1` is most recent block
+    ///
+    /// For a [checkout](Hyperbee::checkout), the version it was made with.
     pub fn version(&self) -> u64 {
         self.tree.version()
     }
@@ -130,6 +132,26 @@ impl Hyperbee {
     /// [`Batch::commit`].
     pub fn batch(&self) -> Batch {
         Batch::new(self.tree.batch())
+    }
+
+    /// This bee as it was at `version`, what [`Hyperbee::version`] returned then. It reads like any
+    /// other, cannot be changed, and later changes to this one do not affect it. JS
+    /// `bee.checkout(version)`.
+    ///
+    /// Reading a version that has not been written yet, or not replicated, waits for it.
+    ///
+    /// A [`Batch`] makes one version, however many blocks it appends. Reading a version in between,
+    /// such as from the `seq` of one of its keys, is an error or finds only some of the keys.
+    pub fn checkout(&self, version: u64) -> Hyperbee {
+        Hyperbee {
+            tree: Arc::new(self.tree.checkout(version)),
+        }
+    }
+
+    /// Whether this can be changed: its core is writable and it is not a
+    /// [checkout](Hyperbee::checkout). JS `bee.writable`.
+    pub fn is_writable(&self) -> bool {
+        self.core().info().writeable && !self.tree.blocks.is_checkout()
     }
 
     /// Create a new tree with all it's operation's prefixed by the provided `prefix`.

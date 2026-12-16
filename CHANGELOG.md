@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tree through a block cache of its own.
 - `HyperbeeError::CoreChangedWhileStaging`: something else appended to the core while a change
   or a batch was being prepared.
+- `Hyperbee::checkout` reads a bee as it was at an earlier version. `Hyperbee::is_writable` is false
+  for it, and changing it is `HyperbeeError::CheckoutIsReadOnly`.
+- `HyperbeeError::NoTreeNodeInBlock`, for a checkout of a version inside a batch, or a corrupt tree.
 - `Hyperbee::get_header`, and `Header` is public. JS `bee.getHeader()`.
 
 ### Changed

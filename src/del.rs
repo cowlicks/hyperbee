@@ -419,7 +419,7 @@ impl Tree {
         key: &[u8],
         compare_and_swap: impl FnOnce(&KeyValueData) -> bool,
     ) -> Result<Option<(bool, u64)>, HyperbeeError> {
-        let _writing = self.blocks.write_lock.lock().await;
+        let _writing = self.blocks.lock_for_writing().await?;
         let Some(root) = self.get_root(false).await? else {
             return Ok(None);
         };

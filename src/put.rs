@@ -70,7 +70,7 @@ impl Tree {
         value: Option<&[u8]>,
         cas: impl FnOnce(Option<&KeyValueData>, &KeyValueData) -> bool,
     ) -> Result<(Option<u64>, Option<u64>), HyperbeeError> {
-        let _writing = self.blocks.write_lock.lock().await;
+        let _writing = self.blocks.lock_for_writing().await?;
         // NB: do this before we call `version` because it can add the header block
         let maybe_root = self.get_root(true).await?;
 
