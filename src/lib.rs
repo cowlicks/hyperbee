@@ -109,6 +109,7 @@ impl Child {
 }
 
 /// A node of the B-Tree within the [`Hyperbee`]
+#[derive(Clone)]
 struct Node {
     keys: Vec<KeyValue>,
     children: Vec<Child>,

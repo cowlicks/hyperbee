@@ -75,5 +75,12 @@ async fn hello_world() -> Result<(), Box<dyn std::error::Error>> {
 
     writer_bee.put(b"hello", Some(b"world")).await?;
     assert_gets!(reader_bee, b"hello", b"world");
+
+    // A change that fails, here as the reader cannot sign it, leaves nothing behind in the cache.
+    assert!(reader_bee.put(b"hello", Some(b"mine")).await.is_err());
+    assert!(reader_bee.put(b"key", Some(b"mine")).await.is_err());
+    assert!(reader_bee.del(b"hello").await.is_err());
+    assert_gets!(reader_bee, b"hello", b"world");
+    assert_eq!(reader_bee.get(b"key").await?, None);
     Ok(())
 }

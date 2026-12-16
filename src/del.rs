@@ -364,16 +364,17 @@ async fn repair_one(
     }
     panic!("this should never happen");
 }
-/// must be given a path who's last element has a deficient child...
-#[tracing::instrument(skip(path, changes))]
+/// Repair `deficient_child`, the child of the last node in `path`, then whichever of its ancestors
+/// that leaves deficient.
+#[tracing::instrument(skip(path, deficient_child, changes))]
 async fn repair(
     path: &mut NodePath,
+    mut deficient_child: SharedNode,
     order: usize,
     changes: &mut Changes,
 ) -> Result<Child, HyperbeeError> {
     let (mut father, mut deficient_index) =
         path.pop().expect("path.len() > 0 should be checked before");
-    let mut deficient_child = get_child(&father, deficient_index).await?;
 
     let father_ref = loop {
         let father_with_repaired_child =
@@ -418,6 +419,7 @@ impl Tree {
         key: &[u8],
         compare_and_swap: impl FnOnce(&KeyValueData) -> bool,
     ) -> Result<Option<(bool, u64)>, HyperbeeError> {
+        let _writing = self.blocks.write_lock.lock().await;
         let Some(root) = self.get_root(false).await? else {
             return Ok(None);
         };
@@ -464,7 +466,7 @@ impl Tree {
         let child_ref =
             if !path.is_empty() && bottom_node.read().unwrap().keys.len() < min_keys(MAX_KEYS) {
                 info!("del requires a rebalance");
-                repair(&mut path, MAX_KEYS, &mut changes).await?
+                repair(&mut path, bottom_node, MAX_KEYS, &mut changes).await?
             } else {
                 info!("del does not require a rebalance");
                 changes.add_node(bottom_node.clone())

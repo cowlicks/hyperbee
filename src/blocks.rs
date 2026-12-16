@@ -33,6 +33,10 @@ pub struct Blocks {
     /// also in `cache`, so later changes in the batch read it like any other block.
     #[builder(setter(skip))]
     staged: sync::Mutex<Vec<(u64, Arc<BlockEntry>)>>,
+    /// Held by each change from reading the tree until it is appended or staged, so that changes at
+    /// the same time queue rather than build on the same tree. Batches share their tree's.
+    #[builder(setter(skip))]
+    pub write_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl BlocksBuilder {
@@ -115,6 +119,7 @@ impl Blocks {
             core: self.core.clone(),
             is_batch: true,
             staged: Default::default(),
+            write_lock: self.write_lock.clone(),
         }
     }
 
@@ -313,17 +318,21 @@ impl BlockEntry {
         })
     }
 
-    /// Get a [`Node`] from this [`BlockEntry`] at the provided `offset`.
-    /// offset is the offset of the node within the hypercore block
+    /// Get a copy of the [`Node`] at `offset` within the hypercore block.
+    ///
+    /// A copy, because changes edit the nodes they read: this block is cached and never changes,
+    /// and others may be reading it, or still will if the change fails.
     pub fn get_tree_node(&self, offset: u64) -> Result<SharedNode, HyperbeeError> {
-        Ok(self
+        let index = usize::try_from(offset)
+            .map_err(|e| HyperbeeError::U64ToUsizeConversionError(offset, e))?;
+        let node = self
             .nodes
-            .get(
-                usize::try_from(offset)
-                    .map_err(|e| HyperbeeError::U64ToUsizeConversionError(offset, e))?,
-            )
+            .get(index)
             .expect("offset *should* always point to a real node")
-            .clone())
+            .read()
+            .unwrap()
+            .clone();
+        Ok(Arc::new(sync::RwLock::new(node)))
     }
 }
 

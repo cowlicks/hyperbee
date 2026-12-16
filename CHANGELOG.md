@@ -28,9 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A `put` or `del` fails with `HyperbeeError::CoreChangedWhileStaging` if the core grew after it
-  read its `seq`, such as when two run at once, instead of appending a block whose pointers are
-  off by one.
+- `put`s and `del`s at the same time queue, as in JS. Before, some failed, or could append a block
+  whose pointers were off by one. A change still fails with
+  `HyperbeeError::CoreChangedWhileStaging` if something other than this bee, its clones, subs and
+  batches appends to the core meanwhile.
+- A `put` or `del` no longer affects a traversal that is already running, which could skip or repeat
+  keys, and one that fails no longer affects the tree: it could hide stored keys until the bee was
+  reopened.
 
 ### Removed
 

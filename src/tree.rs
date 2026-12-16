@@ -50,6 +50,7 @@ impl Tree {
 
     /// Append the changes staged in a batch, all at once.
     pub(crate) async fn append_staged(&self) -> Result<(), HyperbeeError> {
+        let _writing = self.blocks.write_lock.lock().await;
         self.blocks.append_staged().await
     }
     /// Gets the root of the tree.
@@ -102,7 +103,7 @@ impl Tree {
 
     /// Ensure the tree has a header
     async fn ensure_header(&self) -> Result<bool, HyperbeeError> {
-        match self.create_header(None).await {
+        match self.append_header(None).await {
             Ok(_) => Ok(true),
             Err(e) => match e {
                 HyperbeeError::HeaderAlreadyExists => Ok(false),
@@ -124,6 +125,15 @@ impl Tree {
     /// Create the header for the Hyperbee. This must be done before writing anything else to the
     /// tree.
     pub async fn create_header(
+        &self,
+        metadata: Option<Metadata>,
+    ) -> Result<AppendOutcome, HyperbeeError> {
+        let _writing = self.blocks.write_lock.lock().await;
+        self.append_header(metadata).await
+    }
+
+    /// [`Tree::create_header`] for a caller that holds the write lock.
+    async fn append_header(
         &self,
         metadata: Option<Metadata>,
     ) -> Result<AppendOutcome, HyperbeeError> {
@@ -198,6 +208,7 @@ impl Tree {
 #[cfg(test)]
 mod test {
     use super::*;
+    use futures::future::join_all;
 
     #[tokio::test]
     async fn from_hc() -> Result<(), HyperbeeError> {
@@ -250,6 +261,53 @@ mod test {
         tree.del(b"foo").await?;
         // one reason to remove this method from public API. Should the empty root node ad to the height? It does.
         assert_eq!(tree.height().await?, 1);
+        Ok(())
+    }
+
+    /// A traversal yields the tree as it was when it started, whatever changes while it runs.
+    #[tokio::test]
+    async fn changes_do_not_affect_a_running_traversal() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        let key = |i: i32| format!("{i:03}").into_bytes();
+        for i in (0..200).step_by(2) {
+            tree.put(&key(i), Some(b"old")).await?;
+        }
+        let mut stream = Box::pin(tree.traverse(TraverseConfig::default()).await?);
+        for i in 0..100 {
+            let data = stream.next().await.expect("a key is missing")?;
+            assert_eq!(data.key, key(i * 2));
+            assert_eq!(data.value.as_deref(), Some(&b"old"[..]));
+            tree.put(&key(199 - i), Some(b"new")).await?;
+            tree.del(&key(i + 1)).await?;
+        }
+        assert!(stream.next().await.is_none());
+        Ok(())
+    }
+
+    /// On disk, where a change pauses part way for the others to run.
+    #[tokio::test]
+    async fn changes_at_the_same_time_queue() -> Result<(), Box<dyn std::error::Error>> {
+        let storage_dir = tempfile::tempdir()?;
+        let tree = Tree::from_storage_dir(&storage_dir).await?;
+        // Starts with no header, which the first change writes.
+        let keys: Vec<String> = (0..50).map(|i| format!("{i:02}")).collect();
+        let puts = keys
+            .iter()
+            .map(|key| tree.put(key.as_bytes(), Some(b"put")));
+        for result in join_all(puts).await {
+            result?;
+        }
+        let dels = keys[..25].iter().map(|key| tree.del(key.as_bytes()));
+        for result in join_all(dels).await {
+            assert!(result?.is_some());
+        }
+
+        let reopened = Tree::from_hypercore(tree.core().clone())?;
+        crate::test::check_tree(&reopened).await?;
+        for (i, key) in keys.iter().enumerate() {
+            let found = reopened.get(key.as_bytes()).await?;
+            assert_eq!(found.is_some(), i >= 25, "{key}");
+        }
         Ok(())
     }
 }
