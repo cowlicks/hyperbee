@@ -1,4 +1,4 @@
-use std::{fmt::Debug, path::Path, sync::Arc};
+use std::{fmt::Debug, ops::RangeBounds, path::Path, sync::Arc};
 
 use derive_builder::Builder;
 use futures_lite::Stream;
@@ -6,6 +6,7 @@ use hypercore::{AppendOutcome, Hypercore};
 
 use crate::{
     batch::Batch,
+    diff::{diff, Difference},
     error::HyperbeeError,
     messages::{header::Metadata, Header},
     prefixed::{Prefixed, PrefixedConfig},
@@ -146,6 +147,27 @@ impl Hyperbee {
         Hyperbee {
             tree: Arc::new(self.tree.checkout(version)),
         }
+    }
+
+    /// What changed from this bee as it was at `version_before` to as it is now: each key in `range`
+    /// that was added, deleted or put again, ordered by key. A key put again with the value it had
+    /// counts as changed. JS `bee.createDiffStream(version, range)`, where `left` is after and
+    /// `right` before.
+    ///
+    /// Only the parts of the two trees that differ are read, so this is fast when little changed,
+    /// also if the blocks are yet to be downloaded.
+    ///
+    /// Later changes do not affect the stream. To compare with a version other than the latest, use
+    /// its [checkout](Hyperbee::checkout), which also says which versions there are. It can be the
+    /// older of the two, so that what was added since is deleted.
+    pub fn diff(
+        &self,
+        version_before: u64,
+        range: impl RangeBounds<Vec<u8>>,
+    ) -> impl Stream<Item = Result<Difference, HyperbeeError>> + Send + 'static {
+        let range = (range.start_bound().cloned(), range.end_bound().cloned());
+        let blocks = self.tree.blocks.clone();
+        diff(blocks, version_before, self.version(), range)
     }
 
     /// Whether this can be changed: its core is writable and it is not a

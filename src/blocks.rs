@@ -77,6 +77,11 @@ impl Blocks {
             Ok(block_entry)
         }
     }
+    #[cfg(test)]
+    pub fn number_of_cached_blocks(&self) -> usize {
+        self.cache.read().unwrap().len()
+    }
+
     fn get_from_cache(&self, seq: u64) -> Option<Arc<BlockEntry>> {
         self.cache.read().unwrap().get(&seq).cloned()
     }

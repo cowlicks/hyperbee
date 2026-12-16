@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tree through a block cache of its own.
 - `HyperbeeError::CoreChangedWhileStaging`: something else appended to the core while a change
   or a batch was being prepared.
+- `Hyperbee::diff` and `Prefixed::diff` stream the keys that changed since an earlier version,
+  reading only the parts of the two trees that differ.
 - `Hyperbee::checkout` reads a bee as it was at an earlier version. `Hyperbee::is_writable` is false
   for it, and changing it is `HyperbeeError::CheckoutIsReadOnly`.
 - `HyperbeeError::NoTreeNodeInBlock`, for a checkout of a version inside a batch, or a corrupt tree.

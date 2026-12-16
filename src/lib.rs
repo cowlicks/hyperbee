@@ -23,6 +23,7 @@ mod batch;
 mod blocks;
 mod changes;
 mod del;
+mod diff;
 mod error;
 #[cfg(feature = "ffi")]
 pub mod ffi;
@@ -51,6 +52,7 @@ use messages::yolo_index;
 use tree::Tree;
 
 pub use batch::Batch;
+pub use diff::Difference;
 pub use error::HyperbeeError;
 pub use hb::Hyperbee;
 pub use messages::{header::Metadata, Header};
@@ -93,7 +95,7 @@ pub struct KeyValueData {
     pub value: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 /// Pointer used within a [`Node`] to reference to it's child nodes.
 struct Child {
     /// Index of the [`BlockEntry`] within the [`hypercore::Hypercore`] that contains the [`Node`]

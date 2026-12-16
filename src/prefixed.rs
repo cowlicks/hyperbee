@@ -1,11 +1,15 @@
 //! Implementation of [`Prefixed`] a "sub" [`Hyperbee`](crate::Hyperbee) used for grouping data.
 
-use std::sync::Arc;
+use std::{
+    ops::{Bound, RangeBounds},
+    sync::Arc,
+};
 
 use derive_builder::Builder;
 use futures_lite::{Stream, StreamExt};
 
 use crate::{
+    diff::{diff, Difference},
     error::HyperbeeError,
     keys::InfiniteKeys,
     traverse::{
@@ -163,6 +167,35 @@ impl Prefixed {
         let stream = self.tree.traverse(bounded_conf).await?;
         let prefix_length = self.start_of_keys().len();
         Ok(stream.map(move |key_value| strip_prefix(key_value?, prefix_length)))
+    }
+
+    /// Like [`Hyperbee::diff`](crate::Hyperbee::diff), for the keys of this sub. Neither `range`
+    /// nor the keys in the stream include the prefix.
+    pub fn diff(
+        &self,
+        version_before: u64,
+        range: impl RangeBounds<Vec<u8>>,
+    ) -> impl Stream<Item = Result<Difference, HyperbeeError>> + Send + 'static {
+        let with_prefix = |key: &Vec<u8>| with_key_prefix!(self, key.as_slice()).to_vec();
+        let start = match range.start_bound() {
+            Bound::Unbounded => Bound::Included(self.start_of_keys()),
+            bound => bound.map(with_prefix),
+        };
+        let end = match range.end_bound() {
+            Bound::Unbounded => first_key_without_prefix(&self.start_of_keys())
+                .map_or(Bound::Unbounded, Bound::Excluded),
+            bound => bound.map(with_prefix),
+        };
+        let blocks = self.tree.blocks.clone();
+        let prefix_length = self.start_of_keys().len();
+        diff(blocks, version_before, self.tree.version(), (start, end)).map(move |difference| {
+            let Difference { before, after } = difference?;
+            let strip_prefix = |key_value| strip_prefix(key_value, prefix_length);
+            Ok(Difference {
+                before: before.map(strip_prefix).transpose()?,
+                after: after.map(strip_prefix).transpose()?,
+            })
+        })
     }
 
     /// What every key in this sub starts with.
@@ -393,6 +426,7 @@ mod test {
     #[tokio::test]
     async fn a_sub_has_only_its_own_keys() -> Result<(), Box<dyn std::error::Error>> {
         let hb = Hyperbee::from_ram().await?;
+        let version_before = hb.version();
         hb.put(b"a", None).await?;
         hb.put(b"ab", None).await?;
         hb.sub(b"ab", PrefixedConfig::default())
@@ -408,6 +442,13 @@ mod test {
             .try_collect()
             .await?;
         assert_eq!(keys, [b"key"]);
+
+        let added: Vec<Vec<u8>> = sub
+            .diff(version_before, ..)
+            .map(|difference| difference.map(|difference| difference.after.unwrap().key))
+            .try_collect()
+            .await?;
+        assert_eq!(added, [b"key"]);
         Ok(())
     }
 }
