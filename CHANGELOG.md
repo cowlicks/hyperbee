@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Traversing a sub also yielded keys outside it that start with the same bytes, such as those of the
+  sub `ab` for the sub `a`, with the wrong part cut off, and panicked if a key was the sub's prefix.
 - `put`s and `del`s at the same time queue, as in JS. Before, some failed, or could append a block
   whose pointers were off by one. A change still fails with
   `HyperbeeError::CoreChangedWhileStaging` if something other than this bee, its clones, subs and

@@ -7,6 +7,7 @@ use futures_lite::{Stream, StreamExt};
 
 use crate::{
     error::HyperbeeError,
+    keys::InfiniteKeys,
     traverse::{
         KeyDataResult,
         LimitValue::{Finite, Infinite},
@@ -131,10 +132,8 @@ impl Prefixed {
         &self,
         conf: &TraverseConfig,
     ) -> Result<impl Stream<Item = KeyDataResult> + Send + 'a, HyperbeeError> {
-        let end_of_prefix = increment_bytes(&self.prefix);
-
         let (min_value, min_inclusive) = match &conf.min_value {
-            Infinite(_) => (Finite(self.prefix.clone()), true),
+            Infinite(_) => (Finite(self.start_of_keys()), true),
             Finite(key) => (
                 Finite(with_key_prefix!(self, key.as_slice()).to_vec()),
                 conf.min_inclusive,
@@ -142,8 +141,11 @@ impl Prefixed {
         };
 
         let (max_value, max_inclusive) = match &conf.max_value {
-            // inclusive = false because we don't want to include end_of_prefix if it is a key
-            Infinite(_) => (Finite(end_of_prefix.clone()), false),
+            Infinite(_) => (
+                first_key_without_prefix(&self.start_of_keys())
+                    .map_or(Infinite(InfiniteKeys::Positive), Finite),
+                false,
+            ),
             Finite(key) => (
                 Finite(with_key_prefix!(self, key.as_slice()).to_vec()),
                 conf.max_inclusive,
@@ -159,40 +161,36 @@ impl Prefixed {
         };
 
         let stream = self.tree.traverse(bounded_conf).await?;
-        let len_drain = self.prefix.len() + self.conf.seperator.len();
-        // strip `self.prefix + self.conf.seperator` from the beggining of the key
-        Ok(stream.map(move |res| {
-            let len_drain = len_drain;
-            let stripped_kv = res.map(|mut x| {
-                x.key.drain(..len_drain);
-                x
-            });
-            stripped_kv
-        }))
+        let prefix_length = self.start_of_keys().len();
+        Ok(stream.map(move |key_value| strip_prefix(key_value?, prefix_length)))
+    }
+
+    /// What every key in this sub starts with.
+    fn start_of_keys(&self) -> Vec<u8> {
+        [&self.prefix[..], &self.conf.seperator].concat()
     }
 }
 
-fn increment_bytes(pref: &[u8]) -> Vec<u8> {
-    let len = pref.len();
-    if len == 0 {
-        return vec![0];
-    }
-
-    let mut out = pref.to_vec();
-
-    let last_byte = &mut out[len - 1];
-
-    if *last_byte == u8::MAX {
-        out.push(0u8);
-        return out;
-    }
-    *last_byte += 1;
-    out
+fn strip_prefix(mut key_value: KeyValueData, prefix_length: usize) -> KeyDataResult {
+    key_value.key.drain(..prefix_length);
+    Ok(key_value)
 }
+
+/// The first key after all those that start with `prefix`. `None` if there can be none after them.
+fn first_key_without_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
+    let last_to_increment = prefix.iter().rposition(|byte| *byte != u8::MAX)?;
+    let mut key = prefix[..=last_to_increment].to_vec();
+    key[last_to_increment] += 1;
+    Some(key)
+}
+
 #[cfg(test)]
 mod test {
+    use futures_lite::StreamExt;
+
     use super::{
-        increment_bytes, Finite, PrefixedConfig, PrefixedConfigBuilder, DEFAULT_PREFIXED_SEPERATOR,
+        first_key_without_prefix, Finite, PrefixedConfig, PrefixedConfigBuilder,
+        DEFAULT_PREFIXED_SEPERATOR,
     };
     use crate::{
         traverse::{KeyDataResult, TraverseConfig, TraverseConfigBuilder},
@@ -208,20 +206,12 @@ mod test {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn test_increment_bytes() -> Result<(), Box<dyn std::error::Error>> {
-        let orig: Vec<u8> = "foo".into();
-        let res = increment_bytes(&orig);
-        assert_eq!(res, vec![102, 111, 112]);
-
-        let orig: Vec<u8> = vec![];
-        let res = increment_bytes(&orig);
-        assert_eq!(res, vec![0]);
-
-        let orig: Vec<u8> = vec![1, 2, u8::MAX];
-        let res = increment_bytes(&orig);
-        assert_eq!(res, vec![1, 2, u8::MAX, 0]);
-        Ok(())
+    #[test]
+    fn first_key_without_a_prefix() {
+        assert_eq!(first_key_without_prefix(b"foo"), Some(b"fop".to_vec()));
+        assert_eq!(first_key_without_prefix(&[1, 2, u8::MAX]), Some(vec![1, 3]));
+        assert_eq!(first_key_without_prefix(&[u8::MAX]), None);
+        assert_eq!(first_key_without_prefix(&[]), None);
     }
 
     #[tokio::test]
@@ -278,7 +268,6 @@ mod test {
     }
 
     use futures_lite::Stream;
-    use tokio_stream::StreamExt;
     #[tokio::test]
     async fn prefixed_traverse_basic() -> Result<(), Box<dyn std::error::Error>> {
         let hb = Hyperbee::from_ram().await?;
@@ -299,7 +288,8 @@ mod test {
         hb.put(b"d", None).await?;
         hb.put(b"e", None).await?;
         // prefix + 1
-        hb.put(&increment_bytes(prefix), None).await?;
+        hb.put(&first_key_without_prefix(prefix).unwrap(), None)
+            .await?;
 
         let mut expected: Vec<Vec<u8>> = vec![b"a", b"b", b"c", b"e", b"f"]
             .into_iter()
@@ -396,6 +386,28 @@ mod test {
         let stream = prefixed_hb.traverse(&conf).await?;
         let res = collect(stream).await;
         assert_eq!(res, expected[1..]);
+        Ok(())
+    }
+
+    /// One sub's prefix can start with another's.
+    #[tokio::test]
+    async fn a_sub_has_only_its_own_keys() -> Result<(), Box<dyn std::error::Error>> {
+        let hb = Hyperbee::from_ram().await?;
+        hb.put(b"a", None).await?;
+        hb.put(b"ab", None).await?;
+        hb.sub(b"ab", PrefixedConfig::default())
+            .put(b"other", None)
+            .await?;
+        let sub = hb.sub(b"a", PrefixedConfig::default());
+        sub.put(b"key", None).await?;
+
+        let keys: Vec<Vec<u8>> = sub
+            .traverse(&TraverseConfig::default())
+            .await?
+            .map(|key_value| key_value.map(|key_value| key_value.key))
+            .try_collect()
+            .await?;
+        assert_eq!(keys, [b"key"]);
         Ok(())
     }
 }
