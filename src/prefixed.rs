@@ -9,7 +9,7 @@ use derive_builder::Builder;
 use futures_lite::{Stream, StreamExt};
 
 use crate::{
-    diff::{diff, Difference},
+    diff::{diff, Difference, KeyRange},
     error::HyperbeeError,
     keys::InfiniteKeys,
     traverse::{
@@ -17,6 +17,7 @@ use crate::{
         LimitValue::{Finite, Infinite},
         TraverseConfig,
     },
+    watch::{watch, VersionChange},
     KeyValueData, Tree,
 };
 
@@ -176,19 +177,15 @@ impl Prefixed {
         version_before: u64,
         range: impl RangeBounds<Vec<u8>>,
     ) -> impl Stream<Item = Result<Difference, HyperbeeError>> + Send + 'static {
-        let with_prefix = |key: &Vec<u8>| with_key_prefix!(self, key.as_slice()).to_vec();
-        let start = match range.start_bound() {
-            Bound::Unbounded => Bound::Included(self.start_of_keys()),
-            bound => bound.map(with_prefix),
-        };
-        let end = match range.end_bound() {
-            Bound::Unbounded => first_key_without_prefix(&self.start_of_keys())
-                .map_or(Bound::Unbounded, Bound::Excluded),
-            bound => bound.map(with_prefix),
-        };
         let blocks = self.tree.blocks.clone();
         let prefix_length = self.start_of_keys().len();
-        diff(blocks, version_before, self.tree.version(), (start, end)).map(move |difference| {
+        diff(
+            blocks,
+            version_before,
+            self.tree.version(),
+            self.with_prefix(range),
+        )
+        .map(move |difference| {
             let Difference { before, after } = difference?;
             let strip_prefix = |key_value| strip_prefix(key_value, prefix_length);
             Ok(Difference {
@@ -196,6 +193,35 @@ impl Prefixed {
                 after: after.map(strip_prefix).transpose()?,
             })
         })
+    }
+
+    /// Like [`Hyperbee::watch`](crate::Hyperbee::watch), for the keys of this sub. `range` does not
+    /// include the prefix.
+    /// # Errors
+    /// when this is a sub of a [checkout](crate::Hyperbee::checkout), which never changes
+    pub fn watch(
+        &self,
+        range: impl RangeBounds<Vec<u8>>,
+    ) -> Result<
+        impl Stream<Item = Result<VersionChange, HyperbeeError>> + Send + 'static,
+        HyperbeeError,
+    > {
+        watch(self.tree.blocks.clone(), self.with_prefix(range))
+    }
+
+    /// `range` of this sub's keys, as they are in the whole tree.
+    fn with_prefix(&self, range: impl RangeBounds<Vec<u8>>) -> KeyRange {
+        let add_prefix = |key: &Vec<u8>| with_key_prefix!(self, key.as_slice()).to_vec();
+        let start = match range.start_bound() {
+            Bound::Unbounded => Bound::Included(self.start_of_keys()),
+            bound => bound.map(add_prefix),
+        };
+        let end = match range.end_bound() {
+            Bound::Unbounded => first_key_without_prefix(&self.start_of_keys())
+                .map_or(Bound::Unbounded, Bound::Excluded),
+            bound => bound.map(add_prefix),
+        };
+        (start, end)
     }
 
     /// What every key in this sub starts with.
@@ -219,7 +245,7 @@ fn first_key_without_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod test {
-    use futures_lite::StreamExt;
+    use futures_lite::{future::poll_once, StreamExt};
 
     use super::{
         first_key_without_prefix, Finite, PrefixedConfig, PrefixedConfigBuilder,
@@ -449,6 +475,12 @@ mod test {
             .try_collect()
             .await?;
         assert_eq!(added, [b"key"]);
+
+        let mut changes = Box::pin(sub.watch(..)?);
+        hb.put(b"ab", None).await?;
+        assert!(poll_once(changes.next()).await.is_none());
+        sub.put(b"key", None).await?;
+        assert!(changes.next().await.transpose()?.is_some());
         Ok(())
     }
 }

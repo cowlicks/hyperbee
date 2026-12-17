@@ -34,6 +34,7 @@ mod put;
 mod test;
 pub mod traverse;
 mod tree;
+mod watch;
 
 #[cfg(feature = "clib")]
 mod external;
@@ -56,6 +57,7 @@ pub use diff::Difference;
 pub use error::HyperbeeError;
 pub use hb::Hyperbee;
 pub use messages::{header::Metadata, Header};
+pub use watch::VersionChange;
 
 type SharedNode = Arc<std::sync::RwLock<Node>>;
 type NodePath = Vec<(SharedNode, usize)>;

@@ -48,6 +48,8 @@ pub enum HyperbeeError {
     NoRootError,
     #[error("A checkout is read-only")]
     CheckoutIsReadOnly,
+    #[error("A checkout never changes, so it cannot be watched")]
+    CannotWatchCheckout,
     #[error("The block has no tree node at offset {offset}. If this is a checkout, its version may be inside a batch")]
     NoTreeNodeInBlock { offset: u64 },
     #[error("The tree already has a header")]

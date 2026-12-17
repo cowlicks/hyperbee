@@ -12,6 +12,7 @@ use crate::{
     prefixed::{Prefixed, PrefixedConfig},
     traverse::{KeyDataResult, TraverseConfig},
     tree::Tree,
+    watch::{watch, VersionChange},
     KeyValueData,
 };
 
@@ -168,6 +169,27 @@ impl Hyperbee {
         let range = (range.start_bound().cloned(), range.end_bound().cloned());
         let blocks = self.tree.blocks.clone();
         diff(blocks, version_before, self.version(), range)
+    }
+
+    /// Wait for keys in `range` to change, from now on. Each time some have, the stream yields the
+    /// versions before and after. JS `bee.watch(range)`.
+    ///
+    /// For what changed, use `bee.checkout(change.after).diff(change.before, range)`.
+    ///
+    /// Changes made since the stream was last polled come as one, and not at all if they cancel
+    /// out. A bee written elsewhere is seen to change when it is replicated, for which something
+    /// must poll the connection. The stream ends after an error.
+    /// # Errors
+    /// when this is a [checkout](Hyperbee::checkout), which never changes
+    pub fn watch(
+        &self,
+        range: impl RangeBounds<Vec<u8>>,
+    ) -> Result<
+        impl Stream<Item = Result<VersionChange, HyperbeeError>> + Send + 'static,
+        HyperbeeError,
+    > {
+        let range = (range.start_bound().cloned(), range.end_bound().cloned());
+        watch(self.tree.blocks.clone(), range)
     }
 
     /// Whether this can be changed: its core is writable and it is not a
