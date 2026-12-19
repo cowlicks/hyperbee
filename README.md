@@ -68,7 +68,15 @@ Distributable python packages are still a work-in-progress. Currently only Pytho
 
 ## Development
 
-Running the tests requires [`protoc`](https://docs.rs/prost-build/latest/prost_build/#sourcing-protoc) and [GNU Make](https://www.gnu.org/software/make/) be installed.
+Running the tests requires [`protoc`](https://docs.rs/prost-build/latest/prost_build/#sourcing-protoc) and [GNU Make](https://www.gnu.org/software/make/) be installed. Building does not need them.
+
+### Generated code
+
+[`src/messages.rs`](src/messages.rs) is generated from [`src/schema.proto`](src/schema.proto). Don't edit it by hand: a test fails if the two don't match. To change it, edit `schema.proto`, then regenerate it, before changing the code that uses it, as the crate has to compile for this to run. Commit both files:
+```bash
+REGENERATE_MESSAGES=1 cargo test --test generated_messages
+```
+Do the same after changing the `prost-build` version in `Cargo.toml`. The options passed to `prost-build` are in [`tests/generated_messages.rs`](tests/generated_messages.rs).
 
 Each significant pull request should include an update the [`CHANGELOG.md`](CHANGELOG.md)
 

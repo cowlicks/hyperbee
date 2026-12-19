@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Building no longer needs `protoc`: the code generated from `schema.proto` is committed.
 - Uses the `hypercore` that supports JS hypercore 11's manifests, so a bee can be read from a core
   whose key is its manifest's hash.
 

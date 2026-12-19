@@ -16,9 +16,9 @@
 // TODO explain whyt Hyperebee is separate from Tree
 // it is the interface for using a hb directly
 
-mod messages {
-    include!(concat!(env!("OUT_DIR"), "/_.rs"));
-}
+// Generated, so formatting it would make it differ from what is generated.
+#[rustfmt::skip]
+mod messages;
 mod batch;
 mod blocks;
 mod changes;
