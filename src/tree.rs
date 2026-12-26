@@ -387,6 +387,37 @@ mod test {
         Ok(())
     }
 
+    /// With a tree of several levels, whose newest block is stored but not the rest: getting a key and
+    /// traversing both fail while going down it, and the header is gone too.
+    #[tokio::test]
+    async fn a_missing_block_is_an_error_if_gets_are_offline() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        for number in 0..100 {
+            tree.put(format!("{number:02}").as_bytes(), None).await?;
+        }
+        let stored = Tree::from_hypercore(tree.core().with_get_offline())?;
+        assert!(stored.get(b"00").await?.is_some());
+
+        let newest = tree.version() - 1;
+        tree.core().clone().clear(0, newest).await?;
+        // Without what the reads above cached.
+        let stored = Tree::from_hypercore(tree.core().with_get_offline())?;
+        let reading = async {
+            let error = stored.get(b"00").await.expect_err("its block is gone");
+            assert!(error.is_block_not_stored(), "getting: {error}");
+            let mut stream = Box::pin(stored.traverse(TraverseConfig::default()).await?);
+            let first = stream.next().await.expect("an error is an item");
+            let error = first.expect_err("blocks are gone");
+            assert!(error.is_block_not_stored(), "traversing: {error}");
+            let error = stored.get_header().await.expect_err("its block is gone");
+            assert!(error.is_block_not_stored(), "the header: {error}");
+            Ok(())
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), reading)
+            .await
+            .expect("it does not wait")
+    }
+
     /// No one block of a batch has a whole tree but the last.
     #[tokio::test]
     async fn a_checkout_of_a_version_inside_a_batch_is_an_error() -> Result<(), HyperbeeError> {

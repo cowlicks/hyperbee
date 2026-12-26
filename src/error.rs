@@ -62,3 +62,19 @@ pub enum HyperbeeError {
         actual_length: u64,
     },
 }
+
+impl HyperbeeError {
+    /// Whether a block was needed that is not stored locally, and was not waited for, as in a bee
+    /// on [`Hypercore::with_get_offline`](hypercore::Hypercore::with_get_offline).
+    pub fn is_block_not_stored(&self) -> bool {
+        match self {
+            Self::NoBlockAtSeqError(_) => true,
+            Self::GetChildInTraverseError(source) | Self::BuildIteratorInTraverseError(source) => {
+                source
+                    .downcast_ref::<Self>()
+                    .is_some_and(Self::is_block_not_stored)
+            }
+            _ => false,
+        }
+    }
+}

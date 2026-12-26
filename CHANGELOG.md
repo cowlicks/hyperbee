@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reading only the parts of the two trees that differ.
 - `Hyperbee::checkout` reads a bee as it was at an earlier version. `Hyperbee::is_writable` is false
   for it, and changing it is `HyperbeeError::CheckoutIsReadOnly`.
+- `HyperbeeError::is_block_not_stored` says that a block was missing and not waited for, as in a bee
+  on `Hypercore::with_get_offline`, which reads only what is stored locally.
 - `HyperbeeError::NoTreeNodeInBlock`, for a checkout of a version inside a batch, or a corrupt tree.
 - `Hyperbee::get_header`, and `Header` is public. JS `bee.getHeader()`.
 
