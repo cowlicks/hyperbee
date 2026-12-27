@@ -171,6 +171,7 @@ impl Tree {
 
     /// Traverse the tree based on the given [`TraverseConfig`]. Yields an empty stream when the
     /// tree has no root yet (i.e. it is empty), matching [`Tree::get`]'s handling of that case.
+    /// An error ends the stream.
     pub async fn traverse<'a>(
         &self,
         conf: TraverseConfig,
@@ -405,9 +406,14 @@ mod test {
         let reading = async {
             let error = stored.get(b"00").await.expect_err("its block is gone");
             assert!(error.is_block_not_stored(), "getting: {error}");
-            let mut stream = Box::pin(stored.traverse(TraverseConfig::default()).await?);
-            let first = stream.next().await.expect("an error is an item");
-            let error = first.expect_err("blocks are gone");
+            let traversed: Vec<_> = stored
+                .traverse(TraverseConfig::default())
+                .await?
+                .collect()
+                .await;
+            let [Err(error)] = &traversed[..] else {
+                panic!("not one error: {traversed:?}");
+            };
             assert!(error.is_block_not_stored(), "traversing: {error}");
             let error = stored.get_header().await.expect_err("its block is gone");
             assert!(error.is_block_not_stored(), "the header: {error}");
@@ -416,6 +422,78 @@ mod test {
         tokio::time::timeout(std::time::Duration::from_secs(5), reading)
             .await
             .expect("it does not wait")
+    }
+
+    /// The keys before what cannot be read are yielded, then the error, and none of the keys after.
+    #[tokio::test]
+    async fn a_traversal_ends_after_its_first_error() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        let keys: Vec<_> = (0..100).map(|n| format!("{n:02}").into_bytes()).collect();
+        for key in &keys {
+            tree.put(key, None).await?;
+        }
+        let (seq, _) = tree.get(b"50").await?.expect("it was put");
+        tree.core().clone().clear(seq, seq + 1).await?;
+        let stored = Tree::from_hypercore(tree.core().with_get_offline())?;
+        let mut stream = Box::pin(stored.traverse(TraverseConfig::default()).await?);
+        let mut traversed = vec![];
+        let error = loop {
+            match stream.next().await.expect("a block is gone") {
+                Ok(key_value) => traversed.push(key_value.key),
+                Err(error) => break error,
+            }
+        };
+        assert!(error.is_block_not_stored(), "{error}");
+        assert!(!traversed.is_empty());
+        assert!(keys[..50].starts_with(&traversed));
+        assert!(stream.next().await.is_none());
+        assert!(stream.next().await.is_none(), "it stays ended");
+        Ok(())
+    }
+
+    /// It is polled again only when something may have changed, not all the time.
+    #[tokio::test]
+    async fn a_traversal_waiting_for_a_block_is_rarely_polled() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        for number in 0..100 {
+            tree.put(format!("{number:02}").as_bytes(), None).await?;
+        }
+        let newest = tree.version() - 1;
+        tree.core().clone().clear(0, newest).await?;
+        // Without what the puts cached.
+        let waiting = Tree::from_hypercore(tree.core().clone())?;
+        let mut stream = Box::pin(waiting.traverse(TraverseConfig::default()).await?);
+        let mut number_of_polls = 0;
+        let next = std::future::poll_fn(|cx| {
+            number_of_polls += 1;
+            stream.as_mut().poll_next(cx)
+        });
+        let result = tokio::time::timeout(std::time::Duration::from_millis(200), next).await;
+        assert!(result.is_err(), "no one has the block");
+        assert!(number_of_polls < 10, "polled {number_of_polls} times");
+        Ok(())
+    }
+
+    /// Also when it ends at a key past its bound, before the end of the tree.
+    #[tokio::test]
+    async fn a_traversal_stays_ended() -> Result<(), HyperbeeError> {
+        let tree = Tree::from_ram().await?;
+        for number in 0..100 {
+            tree.put(format!("{number:02}").as_bytes(), None).await?;
+        }
+        let up_to_10 = TraverseConfig {
+            max_value: crate::traverse::LimitValue::Finite(b"10".to_vec()),
+            ..TraverseConfig::default()
+        };
+        for (config, number_of_keys) in [(TraverseConfig::default(), 100), (up_to_10, 11)] {
+            let mut stream = Box::pin(tree.traverse(config).await?);
+            for _ in 0..number_of_keys {
+                stream.next().await.expect("a key")?;
+            }
+            assert!(stream.next().await.is_none());
+            assert!(stream.next().await.is_none(), "it stays ended");
+        }
+        Ok(())
     }
 
     /// No one block of a batch has a whole tree but the last.

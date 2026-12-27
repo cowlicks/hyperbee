@@ -203,7 +203,7 @@ impl Hyperbee {
         Prefixed::new(prefix, self.tree.clone(), config)
     }
 
-    /// Traverse the tree based on the given [`TraverseConfig`]
+    /// Traverse the tree based on the given [`TraverseConfig`]. An error ends the stream.
     pub async fn traverse<'a>(
         &self,
         conf: TraverseConfig,

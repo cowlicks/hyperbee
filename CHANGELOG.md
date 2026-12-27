@@ -31,12 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A traversal ends after its first error, as in JS. Before, it went on without what could not be read,
+  or panicked.
 - Building no longer needs `protoc`: the code generated from `schema.proto` is committed.
 - Uses the `hypercore` that supports JS hypercore 11's manifests, so a bee can be read from a core
   whose key is its manifest's hash.
 
 ### Fixed
 
+- A traversal waiting for a block no longer uses a whole CPU core.
 - Traversing a sub also yielded keys outside it that start with the same bytes, such as those of the
   sub `ab` for the sub `a`, with the wrong part cut off, and panicked if a key was the sub's prefix.
 - `put`s and `del`s at the same time queue, as in JS. Before, some failed, or could append a block
