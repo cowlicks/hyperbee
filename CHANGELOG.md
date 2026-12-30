@@ -19,14 +19,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the tree through a block cache of its own.
 - `HyperbeeError::CoreChangedWhileStaging`: something else appended to the core while a change
   or a batch was being prepared.
+- `Hyperbee::watch` and `Prefixed::watch` wait for keys in a range to change.
+- `Hyperbee::diff` and `Prefixed::diff` stream the keys that changed since an earlier version,
+  reading only the parts of the two trees that differ.
+- `Hyperbee::checkout` reads a bee as it was at an earlier version. `Hyperbee::is_writable` is false
+  for it, and changing it is `HyperbeeError::CheckoutIsReadOnly`.
+- `HyperbeeError::is_block_not_stored` says that a block was missing and not waited for, as in a bee
+  on `Hypercore::with_get_offline`, which reads only what is stored locally.
+- `HyperbeeError::NoTreeNodeInBlock`, for a checkout of a version inside a batch, or a corrupt tree.
+- `Hyperbee::get_header`, and `Header` is public. JS `bee.getHeader()`.
 
 ### Changed
 
+- A traversal ends after its first error, as in JS. Before, it went on without what could not be read,
+  or panicked.
+- Building no longer needs `protoc`: the code generated from `schema.proto` is committed.
+- Uses the `hypercore` that supports JS hypercore 11's manifests, so a bee can be read from a core
+  whose key is its manifest's hash.
+
 ### Fixed
 
-- A `put` or `del` fails with `HyperbeeError::CoreChangedWhileStaging` if the core grew after it
-  read its `seq`, such as when two run at once, instead of appending a block whose pointers are
-  off by one.
+- A traversal waiting for a block no longer uses a whole CPU core.
+- Traversing a sub also yielded keys outside it that start with the same bytes, such as those of the
+  sub `ab` for the sub `a`, with the wrong part cut off, and panicked if a key was the sub's prefix.
+- `put`s and `del`s at the same time queue, as in JS. Before, some failed, or could append a block
+  whose pointers were off by one. A change still fails with
+  `HyperbeeError::CoreChangedWhileStaging` if something other than this bee, its clones, subs and
+  batches appends to the core meanwhile.
+- A `put` or `del` no longer affects a traversal that is already running, which could skip or repeat
+  keys, and one that fails no longer affects the tree: it could hide stored keys until the bee was
+  reopened.
 
 ### Removed
 

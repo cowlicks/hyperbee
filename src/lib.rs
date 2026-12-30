@@ -16,13 +16,14 @@
 // TODO explain whyt Hyperebee is separate from Tree
 // it is the interface for using a hb directly
 
-mod messages {
-    include!(concat!(env!("OUT_DIR"), "/_.rs"));
-}
+// Generated, so formatting it would make it differ from what is generated.
+#[rustfmt::skip]
+mod messages;
 mod batch;
 mod blocks;
 mod changes;
 mod del;
+mod diff;
 mod error;
 #[cfg(feature = "ffi")]
 pub mod ffi;
@@ -33,6 +34,7 @@ mod put;
 mod test;
 pub mod traverse;
 mod tree;
+mod watch;
 
 #[cfg(feature = "clib")]
 mod external;
@@ -51,9 +53,11 @@ use messages::yolo_index;
 use tree::Tree;
 
 pub use batch::Batch;
+pub use diff::Difference;
 pub use error::HyperbeeError;
 pub use hb::Hyperbee;
-pub use messages::header::Metadata;
+pub use messages::{header::Metadata, Header};
+pub use watch::VersionChange;
 
 type SharedNode = Arc<std::sync::RwLock<Node>>;
 type NodePath = Vec<(SharedNode, usize)>;
@@ -93,7 +97,7 @@ pub struct KeyValueData {
     pub value: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 /// Pointer used within a [`Node`] to reference to it's child nodes.
 struct Child {
     /// Index of the [`BlockEntry`] within the [`hypercore::Hypercore`] that contains the [`Node`]
@@ -109,6 +113,7 @@ impl Child {
 }
 
 /// A node of the B-Tree within the [`Hyperbee`]
+#[derive(Clone)]
 struct Node {
     keys: Vec<KeyValue>,
     children: Vec<Child>,

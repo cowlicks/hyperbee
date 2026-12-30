@@ -269,6 +269,8 @@ pub(crate) struct Traverse<'a> {
     next_child: Option<PinnedFut<'a, Result<Traverse<'a>, HyperbeeError>>>,
     /// Another instance of [`Traverse`] from a child node.
     child_stream: Option<Pin<Box<Traverse<'a>>>>,
+    /// Flag when stream has completed or errored, used to prevent re-polling after completion
+    ended: bool,
 }
 
 impl Traverse<'_> {
@@ -284,6 +286,7 @@ impl Traverse<'_> {
             next_key: Option::None,
             next_child: Option::None,
             child_stream: Option::None,
+            ended: false,
         }
     }
 }
@@ -310,8 +313,20 @@ async fn get_child_stream<'a>(
 
 impl Stream for Traverse<'_> {
     type Item = TreeItem;
+    /// Ends after the first error, as in JS: going on would skip what could not be read.
     #[tracing::instrument(skip(self, cx))]
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if self.ended {
+            return Poll::Ready(None);
+        }
+        let polled = self.as_mut().poll_next_item(cx);
+        self.ended = matches!(polled, Poll::Ready(None | Some((Err(_), _))));
+        polled
+    }
+}
+
+impl Traverse<'_> {
+    fn poll_next_item(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<TreeItem>> {
         // await next key & value. yield if ready
         if let Some(key_fut) = &mut self.next_key {
             match key_fut.poll(cx) {
@@ -331,24 +346,22 @@ impl Stream for Traverse<'_> {
 
         // if awaiting next child stream, and it is ready, set it up
         if let Some(child_fut) = &mut self.next_child {
-            if let Poll::Ready(out) = child_fut.poll(cx) {
-                self.next_child = None;
-                match out {
-                    Ok(stream) => {
-                        self.child_stream = Some(Box::pin(stream));
-                    }
-                    Err(e) => {
-                        // Push error into stream
-                        return Poll::Ready(Some((
-                            Err(HyperbeeError::GetChildInTraverseError(Box::new(e))),
-                            self.root.clone(),
-                        )));
-                    }
+            let Poll::Ready(out) = child_fut.poll(cx) else {
+                return Poll::Pending;
+            };
+            self.next_child = None;
+            match out {
+                Ok(stream) => {
+                    self.child_stream = Some(Box::pin(stream));
+                }
+                Err(e) => {
+                    // Push error into stream
+                    return Poll::Ready(Some((
+                        Err(HyperbeeError::GetChildInTraverseError(Box::new(e))),
+                        self.root.clone(),
+                    )));
                 }
             }
-            // waiting for child stream to resolve
-            cx.waker().wake_by_ref();
-            return Poll::Pending;
         }
 
         // if we have an active child stream yield values from it if ready
@@ -375,39 +388,30 @@ impl Stream for Traverse<'_> {
         };
 
         // Ensure we have the iterator over keys and children
-        match &self.iter {
-            Some(_) => (),
-            None => match &mut self.iter_fut {
-                None => {
-                    let conf = self.config.clone();
-                    let node = self.root.clone();
-                    let iter_fut = make_child_key_index_iter(conf, node, n_keys, n_children);
-                    self.iter_fut = Some(Box::pin(iter_fut));
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
+        if self.iter.is_none() {
+            let this = &mut *self;
+            let iter_fut = this.iter_fut.get_or_insert_with(|| {
+                Box::pin(make_child_key_index_iter(
+                    this.config.clone(),
+                    this.root.clone(),
+                    n_keys,
+                    n_children,
+                ))
+            });
+            let Poll::Ready(iter_result) = iter_fut.poll(cx) else {
+                return Poll::Pending;
+            };
+            match iter_result {
+                Ok(iter) => self.iter = Some(Box::pin(iter)),
+                Err(e) => {
+                    // Push error into stream
+                    return Poll::Ready(Some((
+                        Err(HyperbeeError::BuildIteratorInTraverseError(Box::new(e))),
+                        self.root.clone(),
+                    )));
                 }
-                Some(iter_fut) => match iter_fut.poll(cx) {
-                    Poll::Ready(iter_result) => match iter_result {
-                        Ok(iter) => {
-                            self.iter = Some(Box::pin(iter));
-                            cx.waker().wake_by_ref();
-                            return Poll::Pending;
-                        }
-                        Err(e) => {
-                            // Push error into stream
-                            return Poll::Ready(Some((
-                                Err(HyperbeeError::BuildIteratorInTraverseError(Box::new(e))),
-                                self.root.clone(),
-                            )));
-                        }
-                    },
-                    Poll::Pending => {
-                        cx.waker().wake_by_ref();
-                        return Poll::Pending;
-                    }
-                },
-            },
-        };
+            }
+        }
 
         if let Some(iter) = &mut self.iter {
             if let Some(index) = iter.next() {

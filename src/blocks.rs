@@ -8,6 +8,7 @@ use std::{
 use derive_builder::Builder;
 use hypercore::{AppendOutcome, Hypercore};
 use prost::{bytes::Buf, DecodeError, Message};
+use tokio::sync::{Mutex, MutexGuard};
 use tracing::trace;
 
 use crate::{
@@ -33,6 +34,13 @@ pub struct Blocks {
     /// also in `cache`, so later changes in the batch read it like any other block.
     #[builder(setter(skip))]
     staged: sync::Mutex<Vec<(u64, Arc<BlockEntry>)>>,
+    /// When set, the tree is read as it was when the core had this length, and cannot be changed.
+    #[builder(setter(skip))]
+    checkout_length: Option<u64>,
+    /// Held by each change from reading the tree until it is appended or staged, so that changes at
+    /// the same time queue rather than build on the same tree. Batches share their tree's.
+    #[builder(setter(skip))]
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl BlocksBuilder {
@@ -69,6 +77,11 @@ impl Blocks {
             Ok(block_entry)
         }
     }
+    #[cfg(test)]
+    pub fn number_of_cached_blocks(&self) -> usize {
+        self.cache.read().unwrap().len()
+    }
+
     fn get_from_cache(&self, seq: u64) -> Option<Arc<BlockEntry>> {
         self.cache.read().unwrap().get(&seq).cloned()
     }
@@ -90,7 +103,35 @@ impl Blocks {
         self.core.info()
     }
 
-    /// The number of blocks, counting staged ones: the `seq` of the next block.
+    /// The same blocks as when the core's length was `length`. Blocks are only ever added, so the
+    /// cache is shared.
+    pub fn for_checkout(&self, length: u64) -> Self {
+        Blocks {
+            cache: self.cache.clone(),
+            core: self.core.clone(),
+            is_batch: false,
+            staged: Default::default(),
+            checkout_length: Some(length),
+            write_lock: self.write_lock.clone(),
+        }
+    }
+
+    pub fn is_checkout(&self) -> bool {
+        self.checkout_length.is_some()
+    }
+
+    /// Wait for other changes to finish, and keep more from starting until the result is dropped.
+    /// # Errors
+    /// when this is a checkout
+    pub async fn lock_for_writing(&self) -> Result<MutexGuard<'_, ()>, HyperbeeError> {
+        if self.is_checkout() {
+            return Err(HyperbeeError::CheckoutIsReadOnly);
+        }
+        Ok(self.write_lock.lock().await)
+    }
+
+    /// The number of blocks, counting staged ones: the `seq` of the next block. For a checkout, the
+    /// length it was made with.
     ///
     /// Once a block is staged, this follows the staged blocks, not the core, so a batch keeps
     /// reading its own tree even if something else appends; staging or appending then fails.
@@ -98,7 +139,9 @@ impl Blocks {
         let staged = self.staged.lock().unwrap();
         match staged.first() {
             Some(&(first_seq, _)) => first_seq + staged.len() as u64,
-            None => self.core.info().length,
+            None => self
+                .checkout_length
+                .unwrap_or_else(|| self.core.info().length),
         }
     }
 
@@ -115,6 +158,8 @@ impl Blocks {
             core: self.core.clone(),
             is_batch: true,
             staged: Default::default(),
+            checkout_length: self.checkout_length,
+            write_lock: self.write_lock.clone(),
         }
     }
 
@@ -313,17 +358,21 @@ impl BlockEntry {
         })
     }
 
-    /// Get a [`Node`] from this [`BlockEntry`] at the provided `offset`.
-    /// offset is the offset of the node within the hypercore block
+    /// Get a copy of the [`Node`] at `offset` within the hypercore block.
+    ///
+    /// A copy, because changes edit the nodes they read: this block is cached and never changes,
+    /// and others may be reading it, or still will if the change fails.
     pub fn get_tree_node(&self, offset: u64) -> Result<SharedNode, HyperbeeError> {
-        Ok(self
+        let index = usize::try_from(offset)
+            .map_err(|e| HyperbeeError::U64ToUsizeConversionError(offset, e))?;
+        let node = self
             .nodes
-            .get(
-                usize::try_from(offset)
-                    .map_err(|e| HyperbeeError::U64ToUsizeConversionError(offset, e))?,
-            )
-            .expect("offset *should* always point to a real node")
-            .clone())
+            .get(index)
+            .ok_or(HyperbeeError::NoTreeNodeInBlock { offset })?
+            .read()
+            .unwrap()
+            .clone();
+        Ok(Arc::new(sync::RwLock::new(node)))
     }
 }
 

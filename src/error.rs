@@ -46,6 +46,12 @@ pub enum HyperbeeError {
     KeyFromUtf8Error(#[from] FromUtf8Error),
     #[error("The tree has no root so this operation failed")]
     NoRootError,
+    #[error("A checkout is read-only")]
+    CheckoutIsReadOnly,
+    #[error("A checkout never changes, so it cannot be watched")]
+    CannotWatchCheckout,
+    #[error("The block has no tree node at offset {offset}. If this is a checkout, its version may be inside a batch")]
+    NoTreeNodeInBlock { offset: u64 },
     #[error("The tree already has a header")]
     HeaderAlreadyExists,
     #[error(
@@ -55,4 +61,20 @@ pub enum HyperbeeError {
         expected_length: u64,
         actual_length: u64,
     },
+}
+
+impl HyperbeeError {
+    /// Whether a block was needed that is not stored locally, and was not waited for, as in a bee
+    /// on [`Hypercore::with_get_offline`](hypercore::Hypercore::with_get_offline).
+    pub fn is_block_not_stored(&self) -> bool {
+        match self {
+            Self::NoBlockAtSeqError(_) => true,
+            Self::GetChildInTraverseError(source) | Self::BuildIteratorInTraverseError(source) => {
+                source
+                    .downcast_ref::<Self>()
+                    .is_some_and(Self::is_block_not_stored)
+            }
+            _ => false,
+        }
+    }
 }
